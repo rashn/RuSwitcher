@@ -398,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // поэтому здесь мы ТОЧНО в Spotlight — конвертим только своим путём и НЕ
                 // проваливаемся в буфер/count-пути (они тут дают лишнюю букву), что бы
                 // convertSpotlight ни вернул.
+                self.logSurface("trigger")
                 if SpotlightAX.isActive() {
                     if self.textConverter.convertSpotlight() {
                         self.keyboardMonitor.markConverted()
@@ -725,6 +726,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// #47: панель «Приложения» на macOS 27 не узнаётся как Spotlight. В режиме отладки пишем,
+    /// что впереди при конвертации (SpotlightAX.diagnostics), с выключенным логом не тратимся.
+    private func logSurface(_ path: String) {
+        guard SettingsManager.shared.debugLogEnabled else { return }
+        rslog("surface(\(path)): " + SpotlightAX.diagnostics())
+    }
+
     /// #49: «Исправлять две заглавные» и на ручном триггере — «RJulf» → «Когда», а не «КОгда».
     /// От четырёх букв: на трёх это часто единицы («VDn» → «МВт», а не «Мвт»).
     /// nil — исправлять нечего (или опция выключена, или Caps Lock).
@@ -794,6 +802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // автодополнение ест Backspace). Решение по буферу уже принято верно — меняем только
         // способ замены: по-словное выделение (Shift+Option+Left) + печать поверх, без
         // Backspace. Суффикс-случай (#15) в Spotlight редок и фиддловат — его не трогаем.
+        logSurface("auto")
         if SpotlightAX.isActive() {
             if suffix.isEmpty,
                textConverter.convertSpotlightWord(converted: fixedCore ?? pair.converted, boundaryCount: bc) {
