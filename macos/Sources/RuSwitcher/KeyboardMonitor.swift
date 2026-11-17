@@ -501,7 +501,8 @@ final class KeyboardMonitor: @unchecked Sendable {
                 // отпускание: соло-тап нужной клавиши, быстро и без клавиш между
                 if triggerArmed, accepted.contains(keyCode), let t = triggerPressTime,
                    Date().timeIntervalSince(t) < tapWindow {
-                    registerTap()
+                    if keyPressedSince(t) { rslog("trigger: skipped, key during hold"); lastTapTime = nil }
+                    else { registerTap() }
                 }
                 triggerArmed = false
                 triggerPressTime = nil
@@ -526,7 +527,8 @@ final class KeyboardMonitor: @unchecked Sendable {
                 // гарантирует). Окно расширено 0.4→2с (comboTapWindow, issue #21), но потолок
                 // сохранён — не срабатывать на попутное удержание во время скролла/жеста.
                 if triggerArmed, let t = triggerPressTime, Date().timeIntervalSince(t) < comboTapWindow {
-                    registerTap()
+                    if keyPressedSince(t) { rslog("trigger: skipped, key during hold"); lastTapTime = nil }
+                    else { registerTap() }
                 }
                 triggerArmed = false
                 triggerPressTime = nil
@@ -534,6 +536,15 @@ final class KeyboardMonitor: @unchecked Sendable {
             // частичное состояние (зажат один из двух) — ждём, ничего не трогаем
             return false
         }
+    }
+
+    /// Нажималась ли клавиша после t. Сессионный tap (режим удалённого стола) не видит клавиш,
+    /// которые система забирает раньше него: Tab из Cmd+Tab, пробел из Cmd+Space, чужие глобальные
+    /// хоткеи. Не видит их и любой tap, пока он приостановлен. Для него такое сочетание выглядит
+    /// одиночным тапом модификатора: срабатывал хоткей, а смена регистра на полсекунды глушила
+    /// перехват, и начало следующего слова терялось. Системный счётчик клавиатуры видит всё.
+    private func keyPressedSince(_ t: Date) -> Bool {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < Date().timeIntervalSince(t)
     }
 
     private func disarmHotkeys() {
@@ -545,7 +556,11 @@ final class KeyboardMonitor: @unchecked Sendable {
     private func handleHotkeyFlags(flags: CGEventFlags, keyCode: UInt16) {
         for slot in Array(detectors.keys) {
             guard detectors[slot]?.handle(flags: flags, keyCode: keyCode, tapWindow: tapWindow,
-                                          comboTapWindow: comboTapWindow) == true else { continue }
+                                          comboTapWindow: comboTapWindow, keyPressedSince: { t in
+                let hit = self.keyPressedSince(t)
+                if hit { rslog("hotkey: \(slot.rawValue) skipped, key during hold") }
+                return hit
+            }) == true else { continue }
             rslog("hotkey: \(slot.rawValue)")
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

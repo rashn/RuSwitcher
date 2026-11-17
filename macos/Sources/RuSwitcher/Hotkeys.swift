@@ -138,8 +138,10 @@ struct TapDetector {
         lastTapTime = nil
     }
 
-    /// true — хоткей сработал (с учётом двойного тапа).
-    mutating func handle(flags: CGEventFlags, keyCode: UInt16, tapWindow: TimeInterval, comboTapWindow: TimeInterval) -> Bool {
+    /// true — хоткей сработал (с учётом двойного тапа). keyPressedSince(взвод) — нажималась ли
+    /// после взвода клавиша, которой tap не видел (см. KeyboardMonitor.keyPressedSince).
+    mutating func handle(flags: CGEventFlags, keyCode: UInt16, tapWindow: TimeInterval, comboTapWindow: TimeInterval,
+                         keyPressedSince: (Date) -> Bool = { _ in false }) -> Bool {
         if keyCode == KC.function, !config.usesFn {
             armed = false
             pressTime = nil
@@ -157,7 +159,7 @@ struct TapDetector {
                 pressTime = armed ? Date() : nil
             } else {
                 if armed, accepted.contains(keyCode), let t = pressTime, Date().timeIntervalSince(t) < tapWindow {
-                    tapped = true
+                    if keyPressedSince(t) { lastTapTime = nil } else { tapped = true }   // сочетание, не тап
                 }
                 armed = false
                 pressTime = nil
@@ -173,7 +175,7 @@ struct TapDetector {
                 // issue #21: окно комбо шире (аккорд держат дольше флика), но с потолком —
                 // не срабатывать на попутное удержание во время скролла/жеста.
                 if armed, let t = pressTime, Date().timeIntervalSince(t) < comboTapWindow {
-                    tapped = true
+                    if keyPressedSince(t) { lastTapTime = nil } else { tapped = true }   // сочетание, не тап
                 }
                 armed = false
                 pressTime = nil

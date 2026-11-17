@@ -501,7 +501,25 @@ final class TextConverter {
     func changeCase(wordKeys: [TypedKey]) -> Bool {
         guard !isConverting else { return false }
         if !wordKeys.isEmpty { return changeCaseWord(wordKeys) }
+        // Поиск выделения через Cmd+C глушит перехват примерно на полсекунду: что набрано за это
+        // время, в буфер не попадает. Поле само говорит, что ничего не выделено, — не ищем.
+        if selectionKnownEmpty() { rslog("case: nothing selected"); return false }
         return changeCaseSelection()
+    }
+
+    /// Поле в фокусе отвечает, что выделения нет, обоими атрибутами: текст выделения пуст и
+    /// длина диапазона ноль. Молчит или отвечает одним — не знаем, ищем как раньше.
+    private func selectionKnownEmpty() -> Bool {
+        guard frontmostAppHasFocus(), let element = focusedElement() else { return false }
+        var selRaw: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selRaw) == .success,
+              let sel = selRaw as? String, sel.isEmpty else { return false }
+        var rangeRaw: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRaw) == .success,
+              let value = rangeRaw, CFGetTypeID(value) == AXValueGetTypeID() else { return false }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range) else { return false }
+        return range.length == 0
     }
 
     private func changeCaseWord(_ keys: [TypedKey]) -> Bool {
