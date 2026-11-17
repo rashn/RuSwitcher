@@ -123,7 +123,7 @@ enum SmartConvert {
         // (1) флип целиком — ловит «ёлка» (`krf), «делю» (ltk.), «продолжение».
         let whole = DynamicKeyMapping.convertBidirectional(w)
         let wc = letterCore(whole)
-        if wc.count >= 2, wc.allSatisfy({ $0.isLetter }), Dict.isValidTarget(wc.lowercased(), lang: flipLang) {
+        if wc.count >= 2, isWordShape(wc), Dict.isValidTarget(wc.lowercased(), lang: flipLang) {
             return .flip(punctFixup(original: w, flipped: whole, towardLang: flipLang), flippedScript)
         }
         // (2) со снятым хвостом реальной пунктуации — «ghtlkj;tybt,» → «продолжение» + «,».
@@ -131,7 +131,7 @@ enum SmartConvert {
         if !suffix.isEmpty, !body.isEmpty {
             let bflip = DynamicKeyMapping.convertBidirectional(body)
             let bc = letterCore(bflip)
-            if bc.count >= 2, bc.allSatisfy({ $0.isLetter }), Dict.isValidTarget(bc.lowercased(), lang: flipLang) {
+            if bc.count >= 2, isWordShape(bc), Dict.isValidTarget(bc.lowercased(), lang: flipLang) {
                 return .flip(bflip + DynamicKeyMapping.punctThroughPair(suffix, towardLang: flipLang), flippedScript)
             }
         }
@@ -206,6 +206,20 @@ enum SmartConvert {
         if cyr > 0 { return .cyr }
         if lat > 0 { return .lat }
         return .other
+    }
+
+    /// Буквы, между которыми допустим одиночный апостроф или дефис: «don't», «что-то», «it's».
+    /// Знак только внутри и не два подряд: NSSpellChecker режет «Ub,,c» на куски и принимает их,
+    /// поэтому всё остальное по-прежнему не слово (#51).
+    private static func isWordShape(_ s: String) -> Bool {
+        guard let first = s.first, let last = s.last, first.isLetter, last.isLetter else { return false }
+        var prevJoiner = false
+        for ch in s {
+            if ch.isLetter { prevJoiner = false; continue }
+            guard "'’-".contains(ch), !prevJoiner else { return false }
+            prevJoiner = true
+        }
+        return true
     }
 
     /// Слово без окружающих не-букв (для проверки по словарю). «`krf»→«krf», «дел.»→«дел».
