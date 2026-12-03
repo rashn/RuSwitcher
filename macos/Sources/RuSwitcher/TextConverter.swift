@@ -154,20 +154,22 @@ final class TextConverter {
         let originalSuffix = typedSuffix.isEmpty ? passthroughSuffix : typedSuffix
         let onScreen = pair.original + originalSuffix + spaces
         // #47: подсказка адресной строки за словом — первый Backspace снимет её, а не букву.
-        let completion = inlineCompletionFollows(onScreen)
+        let probe = completionProbe(onScreen)
+        let completion = probe.follows
+        let clearAhead = !completion && addressBarCaretAtEnd()
         let bsCount = keys.count + passthroughSuffix.count + trailingSpaces + (completion ? 1 : 0)
         let insert = converted + passthroughSuffix + spaces
         lastOriginal = onScreen
         lastConverted = converted + passthroughSuffix + spaces
         lastWasBuffer = true
         lastUndoSwitchesLayout = true
-        rslog("buffer convert: \(keys.count) keys (+\(passthroughSuffix.count) punct, +\(trailingSpaces) sp\(completion ? ", +1 completion" : ""))")
+        rslog("buffer convert: \(keys.count) keys (+\(passthroughSuffix.count) punct, +\(trailingSpaces) sp\(completion ? ", +1 completion" : "")\(clearAhead ? ", +fwd" : "")) \(probe.info)")
 
-        let bySelection = !completion && eraseBySelection(count: bsCount, insert: insert)
+        let bySelection = !completion && !clearAhead && eraseBySelection(count: bsCount, insert: insert)
         // Инжект — вне main, чтобы usleep не голодал event tap.
         injectQueue.async { [weak self] in
             guard let self else { return }
-            self.erase(bsCount, bySelection: bySelection)
+            self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
             usleep(8_000)   // короткий зазор стирание→вставка: порядок и так гарантирован очередью HID
             self.insertText(insert)
             Task { @MainActor in self.isConverting = false }
@@ -341,15 +343,38 @@ final class TextConverter {
     /// «weather.com» к «weath»): первый Backspace снимет её, а не букву (#47, класс #16).
     /// Выделение в другом месте (вывод в терминале) — не подсказка, лишний Backspace стёр бы
     /// чужую букву. AX молчит — подсказки нет, как и раньше.
-    func inlineCompletionFollows(_ typed: String) -> Bool {
-        guard !typed.isEmpty, let element = focusedElement() else { return false }
+    func inlineCompletionFollows(_ typed: String) -> Bool { completionProbe(typed).follows }
+
+    /// То же плюс что AX ответил о выделении — для лога отладки: только числа, без текста.
+    func completionProbe(_ typed: String) -> (follows: Bool, info: String) {
+        guard !typed.isEmpty, let element = focusedElement() else { return (false, "sel ?") }
         var raw: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &raw) == .success,
+              let value = raw, CFGetTypeID(value) == AXValueGetTypeID() else { return (false, "sel -") }
+        var sel = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &sel) else { return (false, "sel -") }
+        let follows = inlineCompletionMatches(typed: typed, location: sel.location, length: sel.length,
+                                              textBefore: { self.textBefore(element, location: $0, length: $1) })
+        return (follows, "sel \(sel.location)+\(sel.length)")
+    }
+
+    /// #47: адресная строка дописывает подсказку не сразу (bobzakh: «фмш» → «фavi», а в логе
+    /// подсказки нет). Каретка в конце поля адреса: Delete вперёд снимет подсказку, если та
+    /// успела появиться, и ничего не сделает, если её нет. Только текстовое поле браузера вне
+    /// страницы и только при известной каретке: иначе Delete стёр бы символ после неё.
+    private func addressBarCaretAtEnd() -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, AutoSwitchPolicy.isBrowser(app.bundleIdentifier),
+              let element = focusedElement() else { return false }
+        var raw: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &raw) == .success,
+              raw as? String == kAXTextFieldRole as String,
+              AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &raw) == .success,
               let value = raw, CFGetTypeID(value) == AXValueGetTypeID() else { return false }
         var sel = CFRange()
-        guard AXValueGetValue(value as! AXValue, .cfRange, &sel) else { return false }
-        return inlineCompletionMatches(typed: typed, location: sel.location, length: sel.length,
-                                       textBefore: { self.textBefore(element, location: $0, length: $1) })
+        guard AXValueGetValue(value as! AXValue, .cfRange, &sel), sel.length == 0,
+              AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &raw) == .success,
+              let count = raw as? Int, count > 0, sel.location == count else { return false }
+        return !focusInWebContent()
     }
 
     /// length символов поля перед location: параметризованным атрибутом, а без него — из
@@ -444,14 +469,15 @@ final class TextConverter {
         guard changed != caseOnScreen else { return false }   // все варианты равны (иврит и т.п.) → пропуск
         caseIndex = idx
         let completion = inlineCompletionFollows(caseOnScreen)   // #47: подсказка адресной строки
+        let clearAhead = !completion && addressBarCaretAtEnd()
         let bs = caseOnScreen.count + (completion ? 1 : 0)    // стираем РЕАЛЬНУЮ экранную длину
         caseOnScreen = changed
         isConverting = true
-        rslog("case: buffer \(original.count) chars → variant \(idx), bs \(bs)")
-        let bySelection = !completion && eraseBySelection(count: bs, insert: changed)
+        rslog("case: buffer \(original.count) chars → variant \(idx), bs \(bs)\(clearAhead ? " +fwd" : "")")
+        let bySelection = !completion && !clearAhead && eraseBySelection(count: bs, insert: changed)
         injectQueue.async { [weak self] in
             guard let self else { return }
-            self.erase(bs, bySelection: bySelection)
+            self.erase(bs, bySelection: bySelection, clearAhead: clearAhead)
             usleep(20_000)
             self.insertText(changed)
             Task { @MainActor in self.isConverting = false }
@@ -689,14 +715,15 @@ final class TextConverter {
             isConverting = true
             // #47: адресная строка дописала подсказку и к вставленному слову.
             let completion = inlineCompletionFollows(lastConverted)
-            rslog("buffer reconvert\(completion ? " (+1 completion)" : "")")
+            let clearAhead = !completion && addressBarCaretAtEnd()
+            rslog("buffer reconvert\(completion ? " (+1 completion)" : "")\(clearAhead ? " (+fwd)" : "")")
             let bsCount = lastConverted.count + (completion ? 1 : 0)
             let insert = lastOriginal
             let tmp = lastOriginal; lastOriginal = lastConverted; lastConverted = tmp
-            let bySelection = !completion && eraseBySelection(count: bsCount, insert: insert)
+            let bySelection = !completion && !clearAhead && eraseBySelection(count: bsCount, insert: insert)
             injectQueue.async { [weak self] in
                 guard let self else { return }
-                self.erase(bsCount, bySelection: bySelection)
+                self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
                 usleep(20_000)
                 self.insertText(insert)
                 Task { @MainActor in self.isConverting = false }
@@ -972,7 +999,12 @@ final class TextConverter {
         return false
     }
 
-    nonisolated private func erase(_ count: Int, bySelection: Bool) {
+    /// clearAhead — сначала Delete вперёд: снять подсказку адресной строки (#47, addressBarCaretAtEnd).
+    nonisolated private func erase(_ count: Int, bySelection: Bool, clearAhead: Bool = false) {
+        if clearAhead {
+            simKey(keyCode: KC.forwardDelete, flags: [])
+            usleep(500)
+        }
         if bySelection { selectBack(count) } else { backspace(count) }
     }
 
