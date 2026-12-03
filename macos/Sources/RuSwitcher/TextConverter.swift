@@ -364,7 +364,7 @@ final class TextConverter {
     /// страницы и только при известной каретке: иначе Delete стёр бы символ после неё.
     private func addressBarCaretAtEnd() -> Bool {
         guard let app = NSWorkspace.shared.frontmostApplication, AutoSwitchPolicy.isBrowser(app.bundleIdentifier),
-              let element = focusedElement() else { return false }
+              frontmostAppHasFocus(), let element = focusedElement() else { return false }
         var raw: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &raw) == .success,
               raw as? String == kAXTextFieldRole as String,
@@ -374,7 +374,29 @@ final class TextConverter {
         guard AXValueGetValue(value as! AXValue, .cfRange, &sel), sel.length == 0,
               AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &raw) == .success,
               let count = raw as? Int, count > 0, sel.location == count else { return false }
-        return !focusInWebContent()
+        return focusOutsideWebContent(element)
+    }
+
+    /// Ревью 3.5.1b: поле точно вне страницы — дошли до окна, не встретив AXWebArea. Сбой AX
+    /// или нехватка времени — «не знаем», и Delete вперёд не шлём: в поле страницы он мог бы
+    /// удалить метку или что-то ещё, что страница вешает на Delete.
+    private func focusOutsideWebContent(_ start: AXUIElement) -> Bool {
+        var element = start
+        let deadline = Date().addingTimeInterval(0.05)
+        for _ in 0..<64 {
+            guard Date() < deadline else { return false }
+            var roleRaw: AnyObject?
+            guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRaw) == .success,
+                  let role = roleRaw as? String else { return false }
+            if role == "AXWebArea" { return false }
+            if role == (kAXWindowRole as String) || role == (kAXApplicationRole as String) { return true }
+            var parent: AnyObject?
+            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+                  let next = parent else { return false }
+            element = next as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, 0.25)
+        }
+        return false
     }
 
     /// length символов поля перед location: параметризованным атрибутом, а без него — из
@@ -534,9 +556,14 @@ final class TextConverter {
     }
 
     /// Поле в фокусе отвечает, что выделения нет, обоими атрибутами: текст выделения пуст и
-    /// длина диапазона ноль. Молчит или отвечает одним — не знаем, ищем как раньше.
+    /// длина диапазона ноль. Молчит или отвечает одним — не знаем, ищем как раньше. Пустое поле
+    /// тоже не в счёт (ревью 3.5.1b): Google Docs принимает ввод скрытым пустым полем, а выделение
+    /// живёт в документе, и Cmd+C там работает.
     private func selectionKnownEmpty() -> Bool {
         guard frontmostAppHasFocus(), let element = focusedElement() else { return false }
+        var countRaw: AnyObject?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRaw) == .success,
+           let count = countRaw as? Int, count == 0 { return false }
         var selRaw: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selRaw) == .success,
               let sel = selRaw as? String, sel.isEmpty else { return false }

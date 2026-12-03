@@ -104,6 +104,8 @@ final class KeyboardMonitor: @unchecked Sendable {
     private var lastTapTime: Date?
     /// Кто прислал последнее событие модификатора (0 — клавиатура) и тайминги тапа для лога.
     fileprivate var flagsSourcePID: Int64 = 0
+    /// Когда tap последний раз видел нажатие — любое, включая свои события и Глобус (179).
+    fileprivate var lastSeenKeyDown = Date.distantPast
     private var pendingTapContext = ""
     private let tapWindow: TimeInterval = 0.4
     // issue #21: окно «тапа» для КОМБО из двух модификаторов. Намеренно большое: аккорд
@@ -548,18 +550,24 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// хоткеи. Не видит их и любой tap, пока он приостановлен. Для него такое сочетание выглядит
     /// одиночным тапом модификатора: срабатывал хоткей, а смена регистра на полсекунды глушила
     /// перехват, и начало следующего слова терялось. Системный счётчик клавиатуры видит всё.
+    /// Нажатие, которое tap сам видел, не в счёт (ревью 3.5.1b): Глобус шлёт keyDown 179, который
+    /// хоткей Fn пропускает, а наши стирание и вставку счётчик тоже считает. Увиденное tap'ом
+    /// обработано не раньше, чем случилось, поэтому невидимое — только новее последнего увиденного.
     private func keyPressedSince(_ t: Date) -> Bool {
-        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < Date().timeIntervalSince(t)
+        let last = Date().addingTimeInterval(-CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown))
+        return last > t && last > lastSeenKeyDown.addingTimeInterval(0.005)
     }
 
-    /// Для лога: удержание, давность последней клавиши и кто прислал событие. Без клавиш и текста.
+    /// Для лога: удержание, давность последней клавиши (по системе и увиденной tap'ом) и кто
+    /// прислал событие. Без клавиш и текста.
     private func tapContext(since t: Date) -> String {
         let hold = Date().timeIntervalSince(t) * 1000
         let key = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000
+        let seen = min(Date().timeIntervalSince(lastSeenKeyDown) * 1000, 99_999)
         let pid = flagsSourcePID
         let from = pid == 0 ? "keyboard"
             : (NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier ?? "pid \(pid)")
-        return String(format: "hold %.0f ms, key %.0f ms ago, from %@", hold, key, from)
+        return String(format: "hold %.0f ms, key %.0f ms ago, seen %.0f ms ago, from %@", hold, key, seen, from)
     }
 
     private func disarmHotkeys() {
@@ -639,6 +647,11 @@ private func keyboardCallback(
             }
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    // Любое нажатие, увиденное tap'ом (и свои события тоже), — для keyPressedSince.
+    if type == .keyDown, let userInfo {
+        Unmanaged<KeyboardMonitor>.fromOpaque(userInfo).takeUnretainedValue().lastSeenKeyDown = Date()
     }
 
     // Игнорируем собственные симулированные события по маркеру

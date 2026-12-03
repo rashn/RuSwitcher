@@ -22,6 +22,10 @@ enum SpotlightAX {
     ///   2) процесс реально держит сфокусированное текстовое поле (когда поиск закрывается,
     ///      фокус уходит → поля нет → гейт закрыт). У Siri AI — только поле поиска: окно
     ///      целиком переписывать можно только там.
+    /// Siri AI строже (ревью 3.5.1b): её панель бывает на экране с фокусом в поле поиска и после
+    /// того, как ввод ушёл в другое приложение (проверено на 27.2.1). Поэтому окно — панель над
+    /// приложениями (уровень выше 0, не полоска), и системный фокус ввода должен быть у неё.
+    /// Не подтвердилось — путь обычный: в худшем случае останется буква, документ цел.
     /// Окно ищем по pid владельца, а не по имени: имя процесса у Siri AI «Siri».
     @MainActor
     static func isActive() -> Bool {
@@ -34,12 +38,17 @@ enum SpotlightAX {
         }
         for app in hosts {
             let pid = app.processIdentifier
+            let isSiri = app.bundleIdentifier == siriAI
             // 1) полностью видимое окно процесса (alpha≈1, а не гаснущее)
-            let visibleWindow = list.contains {
-                ($0[kCGWindowOwnerPID as String] as? pid_t) == pid
-                && (($0[kCGWindowAlpha as String] as? Double) ?? 0) > 0.9
+            let visibleWindow = list.contains { w in
+                guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                      ((w[kCGWindowAlpha as String] as? Double) ?? 0) > 0.9 else { return false }
+                guard isSiri else { return true }
+                let bounds = (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+                return (w[kCGWindowLayer as String] as? Int ?? 0) > 0 && bounds.height >= 40
             }
             guard visibleWindow else { continue }
+            if isSiri, systemFocusPid() != pid { continue }
 
             // 2) процесс реально держит текстовое поле в фокусе (истинная цель ввода)
             let ax = AXUIElementCreateApplication(pid)
@@ -47,16 +56,31 @@ enum SpotlightAX {
             var fRaw: AnyObject?
             guard AXUIElementCopyAttributeValue(ax, kAXFocusedUIElementAttribute as CFString, &fRaw) == .success,
                   let f = fRaw else { continue }
+            let field = f as! AXUIElement
+            AXUIElementSetMessagingTimeout(field, 0.2)   // гейт зовётся и из колбэка tap'а (Enter)
             var roleRaw: AnyObject?, subroleRaw: AnyObject?
-            AXUIElementCopyAttributeValue(f as! AXUIElement, kAXRoleAttribute as CFString, &roleRaw)
+            AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &roleRaw)
             guard (roleRaw as? String) == (kAXTextFieldRole as String) else { continue }
-            if app.bundleIdentifier == siriAI {
-                AXUIElementCopyAttributeValue(f as! AXUIElement, kAXSubroleAttribute as CFString, &subroleRaw)
+            if isSiri {
+                AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subroleRaw)
                 guard (subroleRaw as? String) == (kAXSearchFieldSubrole as String) else { continue }
             }
             return true
         }
         return false
+    }
+
+    /// Чей процесс сейчас получает ввод (системный AX-фокус); nil — система не ответила.
+    @MainActor
+    static func systemFocusPid() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.2)
+        var raw: AnyObject?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &raw) == .success,
+              let app = raw else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(app as! AXUIElement, &pid) == .success else { return nil }
+        return pid
     }
 
     /// Для лога отладки (#47: панель «Приложения» на macOS 27 не узнаётся как Spotlight):
@@ -87,7 +111,8 @@ enum SpotlightAX {
         let search = NSWorkspace.shared.runningApplications
             .filter { $0.bundleIdentifier == spotlight || $0.bundleIdentifier == siriAI }
             .map { ($0.bundleIdentifier ?? "?") + " " + focusRole($0.processIdentifier) }
-        return "front=\(front) above=[\(above.joined(separator: ", "))] focus=[\(focus.joined(separator: ", "))] searchFocus=[\(search.joined(separator: ", "))] gate=\(isActive())"
+        let input = systemFocusPid().map { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "pid \($0)" } ?? "?"
+        return "front=\(front) input=\(input) above=[\(above.joined(separator: ", "))] focus=[\(focus.joined(separator: ", "))] searchFocus=[\(search.joined(separator: ", "))] gate=\(isActive())"
     }
 
     /// Роль и подроль элемента в фокусе процесса, например «AXTextField/AXSearchField».
@@ -98,6 +123,7 @@ enum SpotlightAX {
         var fRaw: AnyObject?
         let err = AXUIElementCopyAttributeValue(ax, kAXFocusedUIElementAttribute as CFString, &fRaw)
         guard err == .success, let f = fRaw else { return "no focus (\(err.rawValue))" }
+        AXUIElementSetMessagingTimeout(f as! AXUIElement, 0.2)
         var role: AnyObject?, subrole: AnyObject?
         AXUIElementCopyAttributeValue(f as! AXUIElement, kAXRoleAttribute as CFString, &role)
         AXUIElementCopyAttributeValue(f as! AXUIElement, kAXSubroleAttribute as CFString, &subrole)

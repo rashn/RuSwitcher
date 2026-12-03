@@ -120,14 +120,17 @@ enum SmartConvert {
 
         // 3+ — словарь. Уже валидное слово своего языка → не трогаем (iPhone, стоит).
         if Dict.isValidWord(core.lowercased(), lang: wordLang) { return .keep("v") }
+        // Ревью 3.5.1b: ’ нет ни на одной клавише. В латинице это «умный» апостроф, которым
+        // приложение заменило набранный ' (в ЙЦУКЕН на этой клавише э): «gj’n» → «поэт», не «по’т».
+        let typed = script == .lat ? w.replacingOccurrences(of: "’", with: "'") : w
         // (1) флип целиком — ловит «ёлка» (`krf), «делю» (ltk.), «продолжение».
-        let whole = DynamicKeyMapping.convertBidirectional(w)
+        let whole = DynamicKeyMapping.convertBidirectional(typed)
         let wc = letterCore(whole)
         if wc.count >= 2, isWordShape(wc), Dict.isValidTarget(wc.lowercased(), lang: flipLang) {
-            return .flip(punctFixup(original: w, flipped: whole, towardLang: flipLang), flippedScript)
+            return .flip(punctFixup(original: typed, flipped: whole, towardLang: flipLang), flippedScript)
         }
         // (2) со снятым хвостом реальной пунктуации — «ghtlkj;tybt,» → «продолжение» + «,».
-        let (body, suffix) = splitTrailingNonLetters(w)
+        let (body, suffix) = splitTrailingNonLetters(typed)
         if !suffix.isEmpty, !body.isEmpty {
             let bflip = DynamicKeyMapping.convertBidirectional(body)
             let bc = letterCore(bflip)
