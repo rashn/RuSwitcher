@@ -208,19 +208,7 @@ enum SmartConvert {
         return .other
     }
 
-    /// Буквы, между которыми допустим одиночный апостроф или дефис: «don't», «что-то», «it's».
-    /// Знак только внутри и не два подряд: NSSpellChecker режет «Ub,,c» на куски и принимает их,
-    /// поэтому всё остальное по-прежнему не слово (#51).
-    private static func isWordShape(_ s: String) -> Bool {
-        guard let first = s.first, let last = s.last, first.isLetter, last.isLetter else { return false }
-        var prevJoiner = false
-        for ch in s {
-            if ch.isLetter { prevJoiner = false; continue }
-            guard "'’-".contains(ch), !prevJoiner else { return false }
-            prevJoiner = true
-        }
-        return true
-    }
+    private static func isWordShape(_ s: String) -> Bool { LayoutDetector.isWordShape(s) }
 
     /// Слово без окружающих не-букв (для проверки по словарю). «`krf»→«krf», «дел.»→«дел».
     private static func letterCore(_ s: String) -> String {

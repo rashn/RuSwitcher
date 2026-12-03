@@ -160,6 +160,11 @@ enum LayoutDetector {
 
         // Словарь — без учёта регистра (Caps Lock не должен мешать определению слова).
         guard Dict.isAvailable(oth) else { return .undecided }
+        // #54: NSSpellChecker режет по не-буквам, и «f[[f[f» (смех «аххаха» в латинице) для него —
+        // одиночные «f», то есть слово. Буквы на клавишах-знаках (х ъ ё ж б ю) дают в образе
+        // ` [ ] ; , . — внутри английского слова их не бывает. Образ должен быть словом:
+        // буквы и одиночный апостроф или дефис внутри (don't).
+        guard isWordShape(converted) else { return .keep }
         guard Dict.isValidTarget(converted.lowercased(), lang: oth) else { return .keep }
         // NSSpellChecker токенизирует по любому не-букве: «k.lb» для него «k» + «lb», «dc§» —
         // «dc», и оба «валидны», поэтому «люди» и «всё» оставались набранными. Словом текущего
@@ -183,6 +188,20 @@ enum LayoutDetector {
         while let last = body.last, trailing.contains(last) { body = body.dropLast() }
         guard !body.isEmpty, body.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" }) else { return nil }
         return body
+    }
+
+    /// Буквы, между которыми допустим одиночный апостроф или дефис: «don't», «что-то», «it's».
+    /// Знак только внутри и не два подряд: NSSpellChecker режет «Ub,,c» на куски и принимает их,
+    /// поэтому всё остальное не слово (#51, #54).
+    static func isWordShape(_ s: String) -> Bool {
+        guard let first = s.first, let last = s.last, first.isLetter, last.isLetter else { return false }
+        var prevJoiner = false
+        for ch in s {
+            if ch.isLetter { prevJoiner = false; continue }
+            guard "'’-".contains(ch), !prevJoiner else { return false }
+            prevJoiner = true
+        }
+        return true
     }
 
     /// Знаки, которые не бывают ни частью слова, ни концом фразы сразу после слова.
