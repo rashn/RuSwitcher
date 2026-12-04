@@ -96,7 +96,9 @@ enum LayoutDetector {
         // поэтому эти два вето применяем только когда Caps Lock выключен.
         if !capsLock {
             if isAllCaps(typed) { return .undecided }                      // акронимы
-            if looksLikeCodeIdentifier(typed) { return .undecided }        // camelCase / смешанные алфавиты
+            if looksLikeCodeIdentifier(typed), !isTwoCapsTypo(typed, converted) {
+                return .undecided                                           // camelCase / смешанные алфавиты
+            }
         }
 
         let cur = String(currentLang.prefix(2))
@@ -158,6 +160,11 @@ enum LayoutDetector {
 
         // Словарь — без учёта регистра (Caps Lock не должен мешать определению слова).
         guard Dict.isAvailable(oth) else { return .undecided }
+        // #54: NSSpellChecker режет по не-буквам, и «f[[f[f» (смех «аххаха» в латинице) для него —
+        // одиночные «f», то есть слово. Буквы на клавишах-знаках (х ъ ё ж б ю) дают в образе
+        // ` [ ] ; , . — внутри английского слова их не бывает. Образ должен быть словом:
+        // буквы и одиночный апостроф или дефис внутри (don't).
+        guard isWordShape(converted) else { return .keep }
         guard Dict.isValidTarget(converted.lowercased(), lang: oth) else { return .keep }
         // NSSpellChecker токенизирует по любому не-букве: «k.lb» для него «k» + «lb», «dc§» —
         // «dc», и оба «валидны», поэтому «люди» и «всё» оставались набранными. Словом текущего
@@ -181,6 +188,20 @@ enum LayoutDetector {
         while let last = body.last, trailing.contains(last) { body = body.dropLast() }
         guard !body.isEmpty, body.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" }) else { return nil }
         return body
+    }
+
+    /// Буквы, между которыми допустим одиночный апостроф или дефис: «don't», «что-то», «it's».
+    /// Знак только внутри и не два подряд: NSSpellChecker режет «Ub,,c» на куски и принимает их,
+    /// поэтому всё остальное не слово (#51, #54).
+    static func isWordShape(_ s: String) -> Bool {
+        guard let first = s.first, let last = s.last, first.isLetter, last.isLetter else { return false }
+        var prevJoiner = false
+        for ch in s {
+            if ch.isLetter { prevJoiner = false; continue }
+            guard "'’-".contains(ch), !prevJoiner else { return false }
+            prevJoiner = true
+        }
+        return true
     }
 
     /// Знаки, которые не бывают ни частью слова, ни концом фразы сразу после слова.
@@ -324,10 +345,26 @@ enum LayoutDetector {
         s == s.uppercased() && s != s.lowercased()
     }
 
+    /// «RJulf» → «КОгда», «NT,z» → «ТЕбя» (#49): две заглавные в начале — опечатка, а не код,
+    /// её решает словарь. Форму «две заглавные, дальше строчные» требуем от образа: в набранном
+    /// на месте б, ж, ю стоят знаки. От четырёх букв (на трёх образ единиц бывает словом:
+    /// «GHz» → «ПРя»). Образ не по форме («ДЖош» → «L:ji») словарь режет на куски и принимает —
+    /// такие не берём. Смесь латиницы и кириллицы («ЗДecь» из субтитров) остаётся кодом.
+    static func isTwoCapsTypo(_ typed: String, _ converted: String) -> Bool {
+        let t = Array(typed)
+        return converted.count >= 4 && TextFixes.isTwoCaps(converted) && t.count == converted.count
+            && t[0].isUppercase && t[1].isUppercase && !t.dropFirst(2).contains(where: { $0.isUppercase })
+            && !mixesLatinAndCyrillic(typed)
+    }
+
     /// Похоже на программный идентификатор: внутренняя заглавная (camelCase/PascalCase)
     /// или смешение латиницы и кириллицы в одном токене → почти всегда код, не слово.
     static func looksLikeCodeIdentifier(_ s: String) -> Bool {
         for (i, c) in s.enumerated() where i > 0 && c.isUppercase { return true }
+        return mixesLatinAndCyrillic(s)
+    }
+
+    static func mixesLatinAndCyrillic(_ s: String) -> Bool {
         var hasLatin = false, hasCyrillic = false
         for u in s.unicodeScalars {
             switch u.value {

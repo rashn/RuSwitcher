@@ -398,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // поэтому здесь мы ТОЧНО в Spotlight — конвертим только своим путём и НЕ
                 // проваливаемся в буфер/count-пути (они тут дают лишнюю букву), что бы
                 // convertSpotlight ни вернул.
+                self.logSurface("trigger")
                 if SpotlightAX.isActive() {
                     if self.textConverter.convertSpotlight() {
                         self.keyboardMonitor.markConverted()
@@ -439,7 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let keys = self.keyboardMonitor.currentWordKeys
                 let prevKeys = self.keyboardMonitor.prevWordKeys
                 let bc = self.keyboardMonitor.boundaryCount
-                if self.textConverter.convert(wordKeys: keys, prevWordKeys: prevKeys, boundaryCount: bc) {
+                let fixed = self.twoCapsFixed(keys.isEmpty ? prevKeys : keys)
+                if self.textConverter.convert(wordKeys: keys, prevWordKeys: prevKeys, boundaryCount: bc,
+                                              convertedOverride: fixed) {
                     self.keyboardMonitor.markConverted()
                     LayoutSwitcher.switchToOpposite()
                     self.updateStatusIcon()
@@ -723,6 +726,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// #47: панель «Приложения» на macOS 27 не узнаётся как Spotlight. В режиме отладки пишем,
+    /// что впереди при конвертации (SpotlightAX.diagnostics), с выключенным логом не тратимся.
+    private func logSurface(_ path: String) {
+        guard SettingsManager.shared.debugLogEnabled else { return }
+        rslog("surface(\(path)): " + SpotlightAX.diagnostics())
+    }
+
+    /// #49: «Исправлять две заглавные» и на ручном триггере — «RJulf» → «Когда», а не «КОгда».
+    /// От четырёх букв: на трёх это часто единицы («VDn» → «МВт», а не «Мвт»).
+    /// nil — исправлять нечего (или опция выключена, или Caps Lock).
+    private func twoCapsFixed(_ keys: [TypedKey]) -> String? {
+        guard SettingsManager.shared.fixTwoCaps, keys.count >= 4, !keys.contains(where: { $0.caps }),
+              let pair = DynamicKeyMapping.convertKeys(keys),
+              let langs = LayoutSwitcher.currentAndOppositeLanguage() else { return nil }
+        let oth = String(langs.opposite.prefix(2))
+        return TextFixes.fixTwoCaps(pair.converted, isWord: { Dict.isValidTarget($0, lang: oth) })
+    }
+
     /// Конвейер на пробеле: пробел уже в поле, стираем слово с пробелами и печатаем результат.
     private func handleAutoConvert() {
         rslog("auto: fired")
@@ -781,6 +802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // автодополнение ест Backspace). Решение по буферу уже принято верно — меняем только
         // способ замены: по-словное выделение (Shift+Option+Left) + печать поверх, без
         // Backspace. Суффикс-случай (#15) в Spotlight редок и фиддловат — его не трогаем.
+        logSurface("auto")
         if SpotlightAX.isActive() {
             if suffix.isEmpty,
                textConverter.convertSpotlightWord(converted: fixedCore ?? pair.converted, boundaryCount: bc) {
@@ -848,7 +870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Сразу, без main.async (ревью M2): замена встаёт в очередь инжекта раньше, чем
         // успеют прийти клавиши, нажатые после Enter.
         let replaced = textConverter.replaceTail(deleteCount: ctx.keys.count, insert: insert,
-                                                 repostKey: (keyCode, flags), clearInlineCompletion: true,
+                                                 repostKey: (keyCode, flags), completionAfter: ctx.pair.original,
                                                  skipIfInlineCompletion: isTypo)
         lastAutoConverted = nil
         if replaced, switchLayout {   // ревью M1: замены не было — раскладку не трогаем

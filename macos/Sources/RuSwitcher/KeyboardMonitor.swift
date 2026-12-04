@@ -102,6 +102,11 @@ final class KeyboardMonitor: @unchecked Sendable {
     private var triggerPressTime: Date?
     // Для двойного тапа
     private var lastTapTime: Date?
+    /// Кто прислал последнее событие модификатора (0 — клавиатура) и тайминги тапа для лога.
+    fileprivate var flagsSourcePID: Int64 = 0
+    /// Когда tap последний раз видел нажатие — любое, включая свои события и Глобус (179).
+    fileprivate var lastSeenKeyDown = Date.distantPast
+    private var pendingTapContext = ""
     private let tapWindow: TimeInterval = 0.4
     // issue #21: окно «тапа» для КОМБО из двух модификаторов. Намеренно большое: аккорд
     // из двух клавиш держат заметно дольше флика одной (0.4с было слишком узко). Но верхний
@@ -501,7 +506,9 @@ final class KeyboardMonitor: @unchecked Sendable {
                 // отпускание: соло-тап нужной клавиши, быстро и без клавиш между
                 if triggerArmed, accepted.contains(keyCode), let t = triggerPressTime,
                    Date().timeIntervalSince(t) < tapWindow {
-                    registerTap()
+                    pendingTapContext = tapContext(since: t)
+                    if keyPressedSince(t) { rslog("trigger: skipped, key during hold (\(pendingTapContext))"); lastTapTime = nil }
+                    else { registerTap() }
                 }
                 triggerArmed = false
                 triggerPressTime = nil
@@ -526,7 +533,9 @@ final class KeyboardMonitor: @unchecked Sendable {
                 // гарантирует). Окно расширено 0.4→2с (comboTapWindow, issue #21), но потолок
                 // сохранён — не срабатывать на попутное удержание во время скролла/жеста.
                 if triggerArmed, let t = triggerPressTime, Date().timeIntervalSince(t) < comboTapWindow {
-                    registerTap()
+                    pendingTapContext = tapContext(since: t)
+                    if keyPressedSince(t) { rslog("trigger: skipped, key during hold (\(pendingTapContext))"); lastTapTime = nil }
+                    else { registerTap() }
                 }
                 triggerArmed = false
                 triggerPressTime = nil
@@ -534,6 +543,31 @@ final class KeyboardMonitor: @unchecked Sendable {
             // частичное состояние (зажат один из двух) — ждём, ничего не трогаем
             return false
         }
+    }
+
+    /// Нажималась ли клавиша после t. Сессионный tap (режим удалённого стола) не видит клавиш,
+    /// которые система забирает раньше него: Tab из Cmd+Tab, пробел из Cmd+Space, чужие глобальные
+    /// хоткеи. Не видит их и любой tap, пока он приостановлен. Для него такое сочетание выглядит
+    /// одиночным тапом модификатора: срабатывал хоткей, а смена регистра на полсекунды глушила
+    /// перехват, и начало следующего слова терялось. Системный счётчик клавиатуры видит всё.
+    /// Нажатие, которое tap сам видел, не в счёт (ревью 3.5.1b): Глобус шлёт keyDown 179, который
+    /// хоткей Fn пропускает, а наши стирание и вставку счётчик тоже считает. Увиденное tap'ом
+    /// обработано не раньше, чем случилось, поэтому невидимое — только новее последнего увиденного.
+    private func keyPressedSince(_ t: Date) -> Bool {
+        let last = Date().addingTimeInterval(-CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown))
+        return last > t && last > lastSeenKeyDown.addingTimeInterval(0.005)
+    }
+
+    /// Для лога: удержание, давность последней клавиши (по системе и увиденной tap'ом) и кто
+    /// прислал событие. Без клавиш и текста.
+    private func tapContext(since t: Date) -> String {
+        let hold = Date().timeIntervalSince(t) * 1000
+        let key = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000
+        let seen = min(Date().timeIntervalSince(lastSeenKeyDown) * 1000, 99_999)
+        let pid = flagsSourcePID
+        let from = pid == 0 ? "keyboard"
+            : (NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier ?? "pid \(pid)")
+        return String(format: "hold %.0f ms, key %.0f ms ago, seen %.0f ms ago, from %@", hold, key, seen, from)
     }
 
     private func disarmHotkeys() {
@@ -544,9 +578,15 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// с триггером и между собой отсечены ещё в TriggerConfig.forSlot.
     private func handleHotkeyFlags(flags: CGEventFlags, keyCode: UInt16) {
         for slot in Array(detectors.keys) {
+            var context = ""
             guard detectors[slot]?.handle(flags: flags, keyCode: keyCode, tapWindow: tapWindow,
-                                          comboTapWindow: comboTapWindow) == true else { continue }
-            rslog("hotkey: \(slot.rawValue)")
+                                          comboTapWindow: comboTapWindow, keyPressedSince: { t in
+                let hit = self.keyPressedSince(t)
+                context = self.tapContext(since: t)
+                if hit { rslog("hotkey: \(slot.rawValue) skipped, key during hold (\(context))") }
+                return hit
+            }) == true else { continue }
+            rslog("hotkey: \(slot.rawValue) (\(context))")
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 switch slot {
@@ -576,11 +616,13 @@ final class KeyboardMonitor: @unchecked Sendable {
     }
 
     private func fireConversion() {
+        let context = pendingTapContext.isEmpty ? "" : " (\(pendingTapContext))"
+        pendingTapContext = ""
         if !keysTypedSinceConversion {
-            rslog("trigger: RECONVERT")
+            rslog("trigger: RECONVERT\(context)")
             DispatchQueue.main.async { [weak self] in self?.onAltReconvert?() }
         } else {
-            rslog("trigger: CONVERT")
+            rslog("trigger: CONVERT\(context)")
             DispatchQueue.main.async { [weak self] in self?.onAltTap?() }
         }
     }
@@ -605,6 +647,11 @@ private func keyboardCallback(
             }
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    // Любое нажатие, увиденное tap'ом (и свои события тоже), — для keyPressedSince.
+    if type == .keyDown, let userInfo {
+        Unmanaged<KeyboardMonitor>.fromOpaque(userInfo).takeUnretainedValue().lastSeenKeyDown = Date()
     }
 
     // Игнорируем собственные симулированные события по маркеру
@@ -650,6 +697,7 @@ private func keyboardCallback(
         monitor.handleKeyDown(keyCode: keyCode, flags: event.flags, char: forwardedChar)
     } else if type == .flagsChanged {
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        monitor.flagsSourcePID = event.getIntegerValueField(.eventSourceUnixProcessID)
         if monitor.handleFlagsChanged(flags: event.flags, keyCode: keyCode) {
             return nil  // съедаем Caps Lock, чтобы не переключался регистр
         }
