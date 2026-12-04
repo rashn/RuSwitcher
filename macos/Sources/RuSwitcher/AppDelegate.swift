@@ -1414,6 +1414,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Показываем только на РЕАЛЬНОМ повышении версии: current строго новее сохранённой
         // (numeric-сравнение, не строковое) — иначе даунгрейд 3.2→3.1 снова показал бы окно.
         guard current.compare(settings.lastWhatsNewVersion, options: .numeric) == .orderedDescending else { return }
+        // Текст окна описывает минорную версию (3.5). Патч внутри неё (3.5.0 → 3.5.1) — это
+        // исправления, окно не показываем и версию не фиксируем; с 3.4 на 3.5.1 — показываем.
+        func minor(_ v: String) -> String { v.split(separator: ".").prefix(2).joined(separator: ".") }
+        guard minor(current).compare(minor(settings.lastWhatsNewVersion), options: .numeric) == .orderedDescending
+            || !hasRunBefore else { return }
         guard hasRunBefore else {                          // свежая установка: не показываем,
             settings.lastWhatsNewVersion = current         // но фиксируем версию (и на 2-м запуске молчим)
             return
