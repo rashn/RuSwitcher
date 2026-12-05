@@ -146,6 +146,34 @@ On first launch, RuSwitcher requests two macOS permissions:
 
 The app adds itself to the permission lists automatically — you only need to flip the toggles. The built-in permission wizard walks you through it step by step.
 
+### FAQ / Troubleshooting
+
+#### Conversion produces garbage (`ghbdtn` → `ghbпривт`) or does nothing
+
+RuSwitcher watches the keyboard through a system event tap and keeps a short in-memory buffer of the keys you typed. **Other utilities that also hook the keyboard, remap keys, or inject events can desync that buffer from the text on screen.** Then a convert erases the wrong number of characters and you get a mash-up like `ghbпривт` instead of `привет`, or the trigger appears to do nothing.
+
+Apps that commonly conflict:
+
+- **Vorssaint** (and similar “utilities” suites with global keyboard / Caps Lock / super-key hooks)
+- **Karabiner-Elements** (complex modifications that rewrite or swallow keys)
+- **Other layout switchers** (Punto Switcher, Caramba Switcher, …) running at the same time
+- Tools that enable **Secure Keyboard Entry** or hold an exclusive event tap
+
+What to do:
+
+1. Quit the other keyboard utility and test again in TextEdit or Notes (`ghbdtn`, then Option, or Space with auto-conversion on).
+2. Fully quit RuSwitcher (menu → Quit) and launch it again to clear the key buffer.
+3. If you need both apps: turn off the other app’s keyboard remapping / Caps Lock / global hooks, or don’t run them together.
+4. For a clean diagnosis enable **Settings → Advanced → Debug logging**, reproduce once, and check `~/Library/Logs/RuSwitcher/ruswitcher.log`. A telltale line is `buffer convert: N keys` while the caret probe shows far fewer characters on screen (e.g. `sel 6+0`) — the buffer and the field no longer match.
+
+#### Automatic conversion skipped a word
+
+Auto-conversion is precision-first: it only fires when the system dictionary (and optional frequency pack) is confident. Short words, mixed scripts, terminals/IDEs, password fields, and ambiguous cases are left alone on purpose — use the manual trigger. See [Automatic conversion](#automatic-conversion-beta).
+
+#### Why doesn’t it work while I type a password?
+
+macOS turns on **Secure Input** in password fields. No third-party app can see those keystrokes, RuSwitcher included. That is system protection, not a bug. If Secure Input stays stuck after you leave the field, RuSwitcher can show a notice (toggle in Advanced).
+
 ### Technical details
 
 - `CGEventTap` (passive, listen-only) for keyboard monitoring.
@@ -297,6 +325,34 @@ cp -R RuSwitcher.app /Applications/
 2. **Мониторинг ввода (Input Monitoring)** — для отслеживания нажатий клавиш.
 
 Программа автоматически добавляется в списки разрешений — вам нужно только включить тумблеры. Встроенный мастер разрешений проведёт по шагам.
+
+### FAQ / Устранение неполадок
+
+#### Конвертация даёт кашу (`ghbdtn` → `ghbпривт`) или ничего не делает
+
+RuSwitcher слушает клавиатуру через системный event tap и держит в памяти короткий буфер набранных клавиш. **Другие утилиты, которые тоже перехватывают клавиатуру, ремапят клавиши или подставляют свои события, могут рассинхронизировать этот буфер с текстом на экране.** Тогда конвертация стирает неверное число символов — получается смесь вроде `ghbпривт` вместо `привет`, либо триггер «молчит».
+
+С чем чаще всего конфликтует:
+
+- **Vorssaint** (и похожие «комбайны» с глобальными хуками клавиатуры / Caps Lock / super-key)
+- **Karabiner-Elements** (complex modifications, которые переписывают или глотают клавиши)
+- **Другие переключатели раскладки** (Punto Switcher, Caramba Switcher, …), если запущены вместе с RuSwitcher
+- Программы с **Secure Keyboard Entry** или эксклюзивным event tap
+
+Что делать:
+
+1. Выйдите из другой клавиатурной утилиты и повторите тест в TextEdit или «Заметках» (`ghbdtn`, затем Option, либо пробел при включённой автоконвертации).
+2. Полностью закройте RuSwitcher (меню → Завершить) и запустите снова — сбросится буфер клавиш.
+3. Если нужны оба приложения: отключите в другом ремаппинг клавиатуры / Caps Lock / глобальные хуки, либо не держите их запущенными одновременно.
+4. Для точной диагностики включите **Настройки → Дополнительно → отладочный лог**, воспроизведите сбой и откройте `~/Library/Logs/RuSwitcher/ruswitcher.log`. Характерный признак: `buffer convert: N keys` при том, что зонд каретки видит намного меньше символов в поле (например `sel 6+0`) — буфер и текст больше не совпадают.
+
+#### Автоконвертация не тронула слово
+
+Автоконвертация сознательно осторожная: срабатывает, только когда системный словарь (и опциональный частотный пак) уверен. Короткие слова, смешанные алфавиты, терминалы/IDE, поля паролей и неоднозначные случаи не трогаются — используйте ручной триггер. См. [Автоматическая конвертация](#автоматическая-конвертация-бета).
+
+#### Почему не работает при вводе пароля?
+
+В полях паролей macOS включает **защищённый ввод (Secure Input)**. Пока он активен, нажатия не видит ни одна сторонняя программа, включая RuSwitcher. Это защита системы, а не ошибка. Если Secure Input «залип» после выхода из поля, RuSwitcher может показать уведомление (переключатель в «Дополнительно»).
 
 ### Технические детали
 
