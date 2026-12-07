@@ -16,6 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Cross-platform test vectors (shared/testdata), read by SharedVectorsTests. -->
+    <None Include="..\..\..\shared\testdata\*.txt" LinkBase="testdata" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\RuSwitcher.Win\RuSwitcher.Win.csproj" />
   </ItemGroup>
 
