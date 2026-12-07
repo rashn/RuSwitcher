@@ -32,7 +32,10 @@ enum SmartConvert {
     @MainActor
     static func selection(_ text: String) -> String {
         guard let (latLang, cyrLang) = classifyPair(),
-              Dict.isAvailable(latLang), Dict.isAvailable(cyrLang) else {
+              Dict.isAvailable(latLang), Dict.isAvailable(cyrLang),
+              // Слепой словарь (польский, чешский…) признаёт словом что угодно: по-словно решать
+              // нечем, выделение переворачивается целиком.
+              !LayoutDetector.isDictionaryBlind(latLang), !LayoutDetector.isDictionaryBlind(cyrLang) else {
             return DynamicKeyMapping.convert(text)   // не Lat+Cyr пара — обычный путь
         }
         let toks = tokenize(text)

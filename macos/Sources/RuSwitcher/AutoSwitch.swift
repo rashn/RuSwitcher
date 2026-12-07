@@ -14,6 +14,25 @@ enum Dict {
         return FrequencyPacks.pack(for: two) != nil || languages().contains { String($0.prefix(2)) == two }
     }
 
+    @MainActor private static var blindCache: [String: Bool] = [:]
+
+    /// Слепой словарь: системная проверка принимает как слово любую строку своей
+    /// письменности. На macOS 27 так у иврита, греческого, польского, чешского, венгерского,
+    /// румынского и ещё десятка языков: язык числится в availableLanguages, а словаря нет.
+    /// Проверяем бессмыслицей, набранной в раскладке этого языка (DynamicKeyMapping.gibberish):
+    /// настоящий словарь её отвергает. Ошибиться проба может только в безопасную сторону:
+    /// если настоящий словарь вдруг примет бессмыслицу, авто-путь станет осторожнее.
+    /// false, если языка нет в текущей паре (пробу не из чего набрать).
+    @MainActor static func isBlind(_ lang: String) -> Bool {
+        let two = String(lang.lowercased().prefix(2))
+        if let cached = blindCache[two] { return cached }
+        guard let probe = DynamicKeyMapping.gibberish(forLang: two) else { return false }
+        let blind = isValidWord(probe, lang: two)
+        blindCache[two] = blind
+        rslog("dict: \(two) blind=\(blind)")
+        return blind
+    }
+
     @MainActor private static func languages() -> [String] {
         if let cached = cachedLanguages { return cached }
         let langs = checker.availableLanguages
@@ -26,7 +45,10 @@ enum Dict {
     /// пользователя после запуска. Вызывается отложенно из applicationDidFinishLaunching.
     @MainActor static func warmUp() {
         _ = languages()
-        for lang in LayoutSwitcher.pairLanguages() { _ = FrequencyPacks.pack(for: lang) }   // ~10 мс на пак
+        for lang in LayoutSwitcher.pairLanguages() {
+            _ = FrequencyPacks.pack(for: lang)   // ~10 мс на пак
+            _ = isBlind(lang)
+        }
         _ = isValidWord("тест", lang: "ru")
         _ = isValidWord("test", lang: "en")
     }
@@ -104,26 +126,33 @@ enum LayoutDetector {
         let cur = String(currentLang.prefix(2))
         let oth = String(otherLang.prefix(2))
 
-        // --- Кросс-скрипт пары с ивритом (3.0) ---
-        // Системный ивритский словарь macOS для детекта БЕСПОЛЕЗЕН: он принимает любой
-        // набор букв как «валидное слово» (проверено эмпирически), двусторонняя проверка
-        // на стороне иврита невозможна. Поэтому конвертим ТОЛЬКО при положительном
-        // сигнале второй (не-ивритской) стороны — её собственным словарём:
-        //   • набрано в иврит-раскладке, а конверсия — валидное слово второй раскладки
-        //     → задумана она, конвертим;
+        // --- Пары со слепым словарём: иврит (с 3.0) и любой язык, где проба словаря слепа ---
+        // Системный словарь иврита, греческого, польского и ещё десятка языков принимает
+        // любой набор букв как «валидное слово» (Dict.isBlind), двусторонняя проверка на этой
+        // стороне невозможна. Без этой ветки пара en↔el переводила любую английскую опечатку
+        // в греческий. Поэтому конвертим ТОЛЬКО при положительном сигнале второй стороны её
+        // собственным словарём:
+        //   • набрано в слепой раскладке, а конверсия — валидное слово второй раскладки
+        //     → задумана она, конвертим. Только для иврита, у которого есть список частых
+        //     слов: без него правильно набранное частое слово уходило бы в свой образ
+        //     («δεν» → «den», «σας» → «saw»), а проверить набранное нечем;
         //   • набрано во второй раскладке и это её валидное слово → keep (не трогаем);
-        //   • всё остальное (имена, бренды, опечатки, «задуман иврит») → .undecided:
-        //     направление «в иврит» без словаря честно не решаемо — точность важнее
+        //   • всё остальное (имена, бренды, опечатки, «задуман слепой язык») → .undecided:
+        //     направление «в слепой язык» без словаря честно не решаемо — точность важнее
         //     полноты. Ручной триггер конвертирует любые пары всегда.
         // Второй словарь берём по ЯЗЫКУ ПАРЫ (ru/de/fr/…), не хардкодим en — иначе
         // пара русский+иврит конвертила бы каждое валидное русское слово в иврит
         // (ревью-находка июльского аудита).
-        if isHebrew(cur) || isHebrew(oth) {
-            guard typed.count >= 3 else { return .undecided }              // короткий частотный сигнал для иврита не строим
-            let hebrewIsCurrent = isHebrew(cur)
-            let sideLang = hebrewIsCurrent ? oth : cur
-            guard !isHebrew(sideLang), Dict.isAvailable(sideLang) else { return .undecided }
-            if hebrewIsCurrent {
+        // Две буквы при частотных списках у ОБОИХ языков (en↔el) уходят в общую ветку
+        // ShortWords ниже: она словарём не пользуется. У иврита списка нет — короткие не трогаем.
+        let curBlind = isDictionaryBlind(cur), othBlind = isDictionaryBlind(oth)
+        let shortListsBoth = ShortWords.common(cur) != nil && ShortWords.common(oth) != nil
+        if (curBlind || othBlind) && !(typed.count == 2 && shortListsBoth) {
+            guard typed.count >= 3 else { return .undecided }
+            let sideLang = curBlind ? oth : cur
+            guard !isDictionaryBlind(sideLang), Dict.isAvailable(sideLang) else { return .undecided }
+            if curBlind {
+                guard isHebrew(cur) else { return .undecided }
                 // Набрано частое ивритское слово: его образ в другой раскладке бывает настоящим
                 // словом («בוא» → «cut», «מקבל» → «neck»), а проверить набранное системным
                 // словарём нельзя (он принимает любые буквы). Такое слово не трогаем.
@@ -259,9 +288,9 @@ enum LayoutDetector {
         let core = trailingCoreLength(typed: typed, converted: converted, suffixConvertible: suffixConvertible)
         if canSplit, core < t.count, core > 0, c.count == t.count {
             coreLength = core
-            // Для пар с ивритом разбор не нужен: направление «в иврит» авто-путём не
-            // конвертится by design, а ивритский словарь принимает любые буквы.
-            if !isHebrew(otherLang), Dict.isAvailable(otherLang) {
+            // Для слепого словаря (иврит и др.) разбор не нужен: направление в такой язык
+            // авто-путём не конвертится by design, а словарь принимает любые буквы.
+            if !isDictionaryBlind(otherLang), Dict.isAvailable(otherLang) {
                 let oth = String(otherLang.prefix(2))
                 switch resolveTrailing(typed: t, converted: c, coreLength: coreLength,
                                        isValid: { Dict.isValidWord($0, lang: oth) }) {
@@ -339,6 +368,11 @@ enum LayoutDetector {
     static func isHebrew(_ lang: String) -> Bool {
         let two = lang.lowercased().prefix(2)
         return two == "he" || two == "iw"
+    }
+
+    /// Словарь языка не годится для проверки: иврит всегда (3.0), остальные по пробе Dict.isBlind.
+    @MainActor static func isDictionaryBlind(_ lang: String) -> Bool {
+        isHebrew(lang) || Dict.isBlind(lang)
     }
 
     static func isAllCaps(_ s: String) -> Bool {

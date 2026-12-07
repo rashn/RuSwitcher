@@ -657,7 +657,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cfg.autoConvert = settings.autoConvert
         cfg.twoCaps = settings.fixTwoCaps && !capsLock
         cfg.typos = settings.fixTypos
-        cfg.hebrewPair = LayoutDetector.isHebrew(langs.current) || LayoutDetector.isHebrew(langs.opposite)
+        cfg.blindDictionary = LayoutDetector.isHebrew(langs.current) || LayoutDetector.isHebrew(langs.opposite)
+            || Dict.isBlind(langs.current)
 
         let deps = WordEndDeps(
             abbreviation: {

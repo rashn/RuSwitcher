@@ -379,6 +379,19 @@ enum DynamicKeyMapping {
         return r == noErr && length == 0 && deadKeyState != 0
     }
 
+    /// Бессмыслица в письменности раскладки языка lang из текущей пары: клавиши
+    /// z x j v z k x j, ни в одной раскладке это не слово. Нужна Dict.isBlind, чтобы
+    /// проверить словарь языка на слепоту его же буквами. nil, если языка нет в паре
+    /// или на этих клавишах меньше четырёх букв.
+    static func gibberish(forLang lang: String) -> String? {
+        guard let pair = resolvePair(towardLang: lang),
+              let data = layoutDataForSource(pair.target) else { return nil }
+        let keys: [UInt16] = [6, 7, 38, 9, 6, 40, 7, 38]
+        let letters = keys.compactMap { translateKeycode($0, layoutData: data, shift: false) }
+                          .filter(\.isLetter)
+        return letters.count >= 4 ? String(letters).lowercased() : nil
+    }
+
     // Авто-детект раскладок живёт в LayoutSwitcher (autoDetectID1/ID2).
 
     // MARK: - Private

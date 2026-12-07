@@ -22,8 +22,9 @@ struct WordEndConfig: Sendable {
     var autoConvert = false
     var twoCaps = false
     var typos = false
-    /// Пара с ивритом: ивритский словарь принимает любые буквы — правки не работают.
-    var hebrewPair = false
+    /// Пара с ивритом или слепой словарь текущего языка (Dict.isBlind): словарь принимает
+    /// любые буквы, правки по нему не работают.
+    var blindDictionary = false
 }
 
 /// Всё, что конвейеру нужно знать о мире, — замыканиями: в приложении это словарь,
@@ -51,7 +52,7 @@ enum WordEndPipeline {
                 ? TextFixes.fixTwoCaps(deps.convertedCore(core), isWord: deps.isTargetWord) : nil
             return .convert(coreLength: core, fixedCore: fixed)
         }
-        guard !config.hebrewPair else { return .none }
+        guard !config.blindDictionary else { return .none }
         if config.typos, let n = deps.numberFix() { return .fix(n, .number) }
         if config.twoCaps, let f = TextFixes.fixTwoCaps(typed, isWord: deps.isCurrentWord) { return .fix(f, .twoCaps) }
         if config.typos, let t = deps.typoFix() { return .fix(t, .typo) }
