@@ -58,15 +58,18 @@ public sealed class Settings
     /// <summary>A version the user chose to skip (not re-notified while it's the latest).</summary>
     public string SkippedVersion { get; set; } = "";
 
-    /// <summary>Process-wide settings instance (loaded once). Core classes read this directly,
-    /// mirroring the macOS SettingsManager.shared singleton.</summary>
-    public static Settings Current { get; } = Load();
-
     private static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() },
     };
+
+    // Must come AFTER Json: static initializers run in textual order, and Load() needs the enum
+    // converter — declared earlier, it ran with Json == null, failed on "PauseBreak" and silently
+    // fell back to defaults on every launch.
+    /// <summary>Process-wide settings instance (loaded once). Core classes read this directly,
+    /// mirroring the macOS SettingsManager.shared singleton.</summary>
+    public static Settings Current { get; } = Load();
 
     private static string Dir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RuSwitcher");
