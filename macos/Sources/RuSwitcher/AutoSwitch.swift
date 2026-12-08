@@ -450,7 +450,7 @@ enum AutoSwitchPolicy {
         "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
         "ru.yandex.desktop.yandex-browser", "com.microsoft.edgemac", "com.brave.Browser",
         "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "company.thebrowser.Browser",
-        "company.thebrowser.dia", "app.zen-browser.zen",
+        "company.thebrowser.dia", "app.zen-browser.zen", "at.studio.AsideBrowser",
     ]
     static func isBrowser(_ bundleID: String?) -> Bool {
         guard let id = bundleID else { return false }
