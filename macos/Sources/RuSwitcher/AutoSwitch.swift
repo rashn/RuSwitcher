@@ -26,8 +26,23 @@ enum Dict {
     @MainActor static func isBlind(_ lang: String) -> Bool {
         let two = String(lang.lowercased().prefix(2))
         if let cached = blindCache[two] { return cached }
+        // Языка нет в списке словарей совсем (казахский, белорусский, грузинский, армянский…):
+        // NSSpellChecker принимает для него что угодно, но это не «слепой» словарь, а его
+        // отсутствие, и decide давно обрабатывает его односторонней проверкой. Слепым
+        // посчитать нельзя: пропала бы конверсия из этих раскладок.
+        guard languages().contains(where: { String($0.prefix(2)) == two }) else {
+            blindCache[two] = false
+            return false
+        }
         guard let probe = DynamicKeyMapping.gibberish(forLang: two) else { return false }
         let blind = isValidWord(probe, lang: two)
+        // Служба проверки не отвечает: тогда «слово» всё подряд, и без этой проверки до
+        // перезапуска слепыми навсегда записались бы и ru, и en. Английский словарь настоящий,
+        // бессмыслицу он отвергает, если служба жива. Не кэшируем, спросим в следующий раз.
+        if blind, isValidWord("zxjvzkxj", lang: "en") {
+            rslog("dict: spell checker accepts gibberish for en too, blind check for \(two) postponed")
+            return false
+        }
         blindCache[two] = blind
         rslog("dict: \(two) blind=\(blind)")
         return blind
@@ -143,8 +158,10 @@ enum LayoutDetector {
         // Второй словарь берём по ЯЗЫКУ ПАРЫ (ru/de/fr/…), не хардкодим en — иначе
         // пара русский+иврит конвертила бы каждое валидное русское слово в иврит
         // (ревью-находка июльского аудита).
-        // Две буквы при частотных списках у ОБОИХ языков (en↔el) уходят в общую ветку
-        // ShortWords ниже: она словарём не пользуется. У иврита списка нет — короткие не трогаем.
+        // Две буквы при частотных списках у ОБОИХ языков уходят в общую ветку ShortWords ниже:
+        // она словарём не пользуется. Сейчас списки есть только у ru и en (оба не слепые), так
+        // что это задел на список для слепого языка (греческий из PR #60). Нет списка — короткие
+        // не трогаем.
         let curBlind = isDictionaryBlind(cur), othBlind = isDictionaryBlind(oth)
         let shortListsBoth = ShortWords.common(cur) != nil && ShortWords.common(oth) != nil
         if (curBlind || othBlind) && !(typed.count == 2 && shortListsBoth) {
