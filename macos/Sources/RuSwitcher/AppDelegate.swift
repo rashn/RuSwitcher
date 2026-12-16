@@ -276,7 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.permissionsMissingTitle
-        alert.informativeText = override ? L10n.permissionsOverrideText : L10n.permissionsMissingText
+        // Не хватает только «Мониторинга ввода» — отдельный короткий текст, иначе на 27.3 человек
+        // пошёл бы второй раз выдавать обход защиты, который уже есть.
+        alert.informativeText = accessibility ? L10n.permissionsInputOnlyText
+            : (override ? L10n.permissionsOverrideText : L10n.permissionsMissingText)
         alert.addButton(withTitle: L10n.permissionsMissingOpen)
         alert.addButton(withTitle: L10n.permissionsMissingLater)
         NSApp.activate(ignoringOtherApps: true)
