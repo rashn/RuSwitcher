@@ -200,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func runPermissionWizard(interactive: Bool = false) {
         let acc = AXIsProcessTrusted()
         let inp = CGPreflightListenEventAccess()
-        rslog("Permissions: accessibility=\(acc) inputMonitoring=\(inp)")
+        rslog("Permissions: accessibility=\(acc) inputMonitoring=\(inp) protectionOverride=\(Self.usesProtectionOverride)")
 
         if acc && inp {
             // Запоминаем что разрешения были даны
@@ -211,19 +211,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        // Проверяем: разрешения были раньше, а теперь сброшены (обновление)
-        if SettingsManager.shared.permissionsWereGranted {
-            rslog("Permissions were previously granted — reset detected after update")
-            SettingsManager.shared.permissionsWereGranted = false
-            armPermissionsReminder()
-            showPermissionsResetAlert()
-            return
+        // Разрешения были, а теперь их нет (обновление macOS или приложения, ручное выключение).
+        // До 3.6 здесь стоял tccutil reset: он чистил записи ad-hoc-сборок, которые после
+        // обновления оставались включёнными, но не работали. С подписью Developer ID записи
+        // переживают обновление, а на macOS 27.3 сброс стирал бы разрешение, которое Apple
+        // сохранила при обновлении системы, и отправлял человека в новый длинный путь выдачи
+        // (issue #62). Поэтому ничего не сбрасываем и сразу объясняем, где включить.
+        let settings = SettingsManager.shared
+        let wasGranted = settings.permissionsWereGranted
+        if wasGranted {
+            rslog("Permissions were granted before and are missing now: explaining, no reset")
+            settings.permissionsWereGranted = false
         }
 
         // Системное окно запроса macOS показывает один раз: закрыл или не заметил — и приложение
-        // молча не работает. Поэтому со второго раза объясняем сами.
-        let settings = SettingsManager.shared
-        let explain = interactive || settings.permissionsPrompted
+        // молча не работает. Поэтому со второго раза объясняем сами. На macOS 27.3 окна запроса
+        // для «Универсального доступа» нет совсем, там объясняем с первого раза.
+        let explain = interactive || settings.permissionsPrompted || wasGranted
+            || (!acc && Self.usesProtectionOverride)
         settings.permissionsPrompted = true
 
         // Первый запуск — обычный визард
@@ -244,6 +249,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static var permissionsGranted: Bool { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
 
+    /// macOS 27.3+: раздел «Универсальный доступ» только для программ помощи людям с
+    /// ограниченными возможностями, кнопки + там нет, AXIsProcessTrustedWithOptions окно не
+    /// показывает. Остальным доступ выдаётся вручную в «Обход защиты системы и приложений»
+    /// вариантом «Обойти системную защиту» (по приложениям нельзя: тап клавиатуры системный).
+    /// Выданное до обновления macOS разрешение Apple сохраняет.
+    private static var usesProtectionOverride: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    }
+
     private func armPermissionsReminder() {
         permissionsReminder?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.showPermissionsMissingAlert() }
@@ -257,16 +272,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionsAlertShown = true
         defer { permissionsAlertShown = false }
         let accessibility = AXIsProcessTrusted()
+        let override = Self.usesProtectionOverride
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.permissionsMissingTitle
-        alert.informativeText = L10n.permissionsMissingText
+        alert.informativeText = override ? L10n.permissionsOverrideText : L10n.permissionsMissingText
         alert.addButton(withTitle: L10n.permissionsMissingOpen)
         alert.addButton(withTitle: L10n.permissionsMissingLater)
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let pane = accessibility ? "Privacy_ListenEvent" : "Privacy_Accessibility"
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+        // На 27.3 Privacy_Accessibility ведёт в раздел без кнопки +, а адрес нового раздела
+        // неизвестен (на 27.2 его нет). Открываем «Конфиденциальность и безопасность», дальше
+        // ведёт текст окна.
+        let target: String
+        if accessibility {
+            target = "?Privacy_ListenEvent"
+        } else {
+            target = override ? "" : "?Privacy_Accessibility"
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security\(target)") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -279,38 +303,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.informativeText = L10n.permissionsOkText
         alert.addButton(withTitle: "OK")
         alert.runModal()
-    }
-
-    /// Уведомление о сбросе разрешений после обновления
-    private func showPermissionsResetAlert() {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = L10n.wizardPermissionsResetTitle
-        alert.informativeText = L10n.wizardPermissionsResetText
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-
-        // Сбрасываем старые записи через tccutil
-        resetPermissions()
-
-        // Запрашиваем заново
-        showStep_Accessibility()
-    }
-
-    /// Сбрасывает старые записи разрешений для нашего bundle ID
-    private func resetPermissions() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.ruswitcher.app"
-        rslog("Resetting TCC entries for \(bundleID)")
-
-        for service in ["Accessibility", "ListenEvent"] {
-            let reset = Process()
-            reset.launchPath = "/usr/bin/tccutil"
-            reset.arguments = ["reset", service, bundleID]
-            try? reset.run()
-            reset.waitUntilExit()
-        }
-
-        rslog("TCC entries reset done")
     }
 
     private func showStep_Accessibility() {

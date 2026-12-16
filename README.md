@@ -146,6 +146,8 @@ On first launch, RuSwitcher requests two macOS permissions:
 
 The app adds itself to the permission lists automatically — you only need to flip the toggles. The built-in permission wizard walks you through it step by step.
 
+**macOS 27.3 and later.** Apple moved this kind of access out of Accessibility, which now lists only assistive apps, and apps can no longer request it themselves. Grant it by hand: System Settings → Privacy & Security → **System & App Protection Override**, click **+**, choose RuSwitcher, then choose **Bypass System Protections** and confirm each item. "Choose Apps" won't work: RuSwitcher works in all apps at once. Input Monitoring stays where it was. A permission granted before upgrading to 27.3 is kept. macOS may show a menu bar indicator that an app controls your Mac; you can hide it with the **(i)** button next to RuSwitcher in the same section.
+
 ### Technical details
 
 - `CGEventTap` (passive, listen-only) for keyboard monitoring.
@@ -297,6 +299,8 @@ cp -R RuSwitcher.app /Applications/
 2. **Мониторинг ввода (Input Monitoring)** — для отслеживания нажатий клавиш.
 
 Программа автоматически добавляется в списки разрешений — вам нужно только включить тумблеры. Встроенный мастер разрешений проведёт по шагам.
+
+**macOS 27.3 и новее.** Apple убрала такой доступ из "Универсального доступа" (там теперь только программы для людей с ограниченными возможностями), и программы больше не могут запросить его сами. Выдайте его вручную: Системные настройки → Конфиденциальность и безопасность → **Обход защиты системы и приложений**, нажмите **+**, выберите RuSwitcher, затем **Обойти системную защиту** и подтвердите каждый пункт. "Выбрать приложения" не подойдёт: RuSwitcher работает сразу во всех программах. "Мониторинг ввода" остался на прежнем месте. Разрешение, выданное до обновления на 27.3, сохраняется. В строке меню macOS может показывать значок, что программа управляет компьютером, его можно скрыть кнопкой **(i)** рядом с RuSwitcher в том же разделе.
 
 ### Технические детали
 
