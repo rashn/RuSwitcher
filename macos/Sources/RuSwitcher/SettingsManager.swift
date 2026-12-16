@@ -48,6 +48,7 @@ final class SettingsManager: @unchecked Sendable {
         static let autoConvertOffered = "com.ruswitcher.autoConvertOffered"
         static let lastWhatsNewVersion = "com.ruswitcher.lastWhatsNewVersion"
         static let lastBetaNotesShown = "com.ruswitcher.lastBetaNotesShown"
+        static let liveActivityNoticeShown = "com.ruswitcher.liveActivityNoticeShown"
         static let keySound = "com.ruswitcher.keySound"
         static let caretFlag = "com.ruswitcher.caretFlag"
         static let secureInputNotice = "com.ruswitcher.secureInputNotice"
@@ -384,6 +385,12 @@ final class SettingsManager: @unchecked Sendable {
     var lastBetaNotesShown: String {
         get { defaults.string(forKey: Keys.lastBetaNotesShown) ?? "" }
         set { defaults.set(newValue, forKey: Keys.lastBetaNotesShown) }
+    }
+
+    /// macOS 27.3: окно про значок «программа управляет другой программой» показано (#62).
+    var liveActivityNoticeShown: Bool {
+        get { defaults.bool(forKey: Keys.liveActivityNoticeShown) }
+        set { defaults.set(newValue, forKey: Keys.liveActivityNoticeShown) }
     }
 
     /// Предлагали ли уже автозамену при первом запуске (онбординг показывается один раз).

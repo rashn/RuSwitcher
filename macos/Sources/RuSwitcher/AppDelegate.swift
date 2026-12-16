@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         runPermissionWizard()
         showWhatsNewIfNeeded(hasRunBefore: ranBefore)
         showBetaWhatsNewIfNeeded()   // отдельная витрина для бет (текст из бета-фида)
+        scheduleLiveActivityNotice()   // macOS 27.3: один раз объяснить значок в строке меню (#62)
         UpdateChecker.checkOnLaunch()
         // Периодическая авто-проверка обновлений, пока приложение работает (не только на старте).
         // Тикает каждые 6ч; сам запрос к GitHub не чаще раза в сутки (троттл в UpdateChecker) и
@@ -298,6 +299,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// macOS 27.3 показывает в строке меню значок и всплывающие предупреждения, когда программа
+    /// с доступом «Обход защиты системы и приложений» управляет другой программой, то есть на
+    /// каждой конвертации (#62: человек испугался и снял доступ). Убрать их из кода нельзя:
+    /// Apple делает так для любой программы с этим доступом. Один раз объясняем, что это, и
+    /// где их выключить. Поверх другого окна не кладём: ждём, пока закроют «Что нового» или
+    /// запрос прав; не дождались за ~5 минут — покажем при следующем запуске.
+    private func scheduleLiveActivityNotice(attempt: Int = 0) {
+        guard Self.usesProtectionOverride, !SettingsManager.shared.liveActivityNoticeShown,
+              attempt < 10 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 5 : 30)) { [weak self] in
+            guard let self else { return }
+            guard NSApp.modalWindow == nil, !self.permissionsAlertShown else {
+                self.scheduleLiveActivityNotice(attempt: attempt + 1)
+                return
+            }
+            self.showLiveActivityNotice()
+        }
+    }
+
+    private func showLiveActivityNotice() {
+        let settings = SettingsManager.shared
+        guard monitoringActive, !settings.liveActivityNoticeShown else { return }
+        settings.liveActivityNoticeShown = true
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L10n.liveActivityTitle
+        alert.informativeText = L10n.liveActivityText
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.permissionsMissingOpen)
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// Подтверждение при ручной проверке, когда все разрешения уже выданы
     private func showPermissionsOKAlert() {
         let alert = NSAlert()
@@ -344,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Уже есть — сразу запускаем
             SettingsManager.shared.permissionsWereGranted = true
             startMonitoring()
+            scheduleLiveActivityNotice()   // доступ только что выдали: значок вот-вот появится
             return
         }
 
