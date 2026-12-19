@@ -1,0 +1,45 @@
+# Greek in pair mode (#42): dead-key composition, letter-veto parity, ShortWords el.
+# One case per line; format and dead-key rule: README.md in this folder.
+#
+# name | keys | route | typed | converted | verdict | dict
+
+# Tonos dead key attaches to the next base char, NFC gives U+03AF. The macOS letter veto passes
+# because CONVERTED is all letters even though typed contains ';' — Windows needs this parity.
+tonos-composes-einai | e;inai | en>el | e;inai | είναι | switch | el:είναι
+
+# Final sigma ς lives on the W key.
+tonos-composes-logos-final-sigma | l;ogow | en>el | l;ogow | λόγος | switch | el:λόγος
+
+# Conversion-only: a dead-key accent with no following base char stays as the spacing char
+# (U+0384).
+trailing-tonos-stays-spacing | e; | en>el | e; | ε΄ | - | -
+
+# Conversion-only: composition unit, NFC precomposes to U+03AF (length 1).
+tonos-unit-iota | ;i | en>el | ;i | ί | - | -
+
+# Conversion-only: Q renders the Greek question mark ';' — a legit literal tail of correct Greek,
+# to be split as trailing punctuation by the caller, never treated as a dead key.
+greek-question-mark-literal-tail | tiq | el>en | τι; | tiq | - | -
+
+# Chat-style Greek without tonos: the system speller rejects it, so today this stays undecided. A
+# future el frequency pack (tonos-stripped lookup, positive signal only) would flip this to
+# switch; output keeps exactly what the user typed.
+accentless-greek-undecided-today | einai | en>el | einai | ειναι | undecided | -
+
+# The ';' key is a plain letter «ж» on ЙЦУКЕН — no dead key on the source side.
+ru-image-of-greek | e;inai | ru>el | ужштфш | είναι | switch | el:είναι
+
+greek-image-of-english | hello | el>en | ηελλο | hello | switch | en:hello
+
+greek-image-of-russian | ghbdtn | el>ru | γηβδτν | привет | switch | ru:привет
+
+# 2-letter path: θα is in ShortWords el, 'ua' is not a listed en word — positive frequency signal,
+# no dictionary involved.
+shortwords-el-converts | ua | en>el | ua | θα | switch | -
+
+# το↔to: both frequent — the symmetric gate declines auto-conversion in both directions (precision
+# over recall; the manual trigger still works).
+shortwords-frequent-collision-keeps | to | en>el | to | το | keep | -
+
+# Regression guard: issue #22 behavior for the existing ru↔en pair must stay byte-identical.
+shortwords-ru-en-unchanged | yt | en>ru | yt | не | switch | -
