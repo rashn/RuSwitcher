@@ -128,14 +128,20 @@ Grab the latest `.dmg` from [**ruswitcher.app**](https://ruswitcher.app/en/downl
 
 **Build from source (for macOS)**
 
+RuSwitcher sees everything you type, so you may prefer to build it yourself from the code you can read. Every release has a git tag, and the release DMG is built from that tag with the same `macos/build_app.sh` (plus `macos/create_dmg.sh`, which signs and notarizes it):
+
 ```bash
 git clone https://github.com/rashn/RuSwitcher.git
 cd RuSwitcher
+git checkout vX.Y.Z    # the release tag, see Releases
 RS_SIGN_ID="-" ./macos/build_app.sh
 cp -R macos/RuSwitcher.app /Applications/
 ```
 
-Requires macOS 13+ and Xcode Command Line Tools.
+Requires macOS 13+ and Xcode Command Line Tools. A self-built copy is signed ad hoc, which means two things:
+
+- macOS treats every new build as a different app. After rebuilding, remove RuSwitcher from the permission lists with **−** and add it again, otherwise its switch stays on but does nothing.
+- Turn off **Check for updates automatically** in Settings → General, otherwise RuSwitcher offers to replace your build with the release.
 
 ### Permissions
 
@@ -146,7 +152,7 @@ On first launch, RuSwitcher requests two macOS permissions:
 
 The app adds itself to the permission lists automatically — you only need to flip the toggles. The built-in permission wizard walks you through it step by step.
 
-**macOS 27.3 and later.** Apple moved this kind of access out of Accessibility, which now lists only assistive apps, and apps can no longer request it themselves. Grant it by hand: System Settings → Privacy & Security → **System & App Protection Override**, click **+**, choose RuSwitcher, then choose **Bypass System Protections** and confirm each item. "Choose Apps" won't work: RuSwitcher works in all apps at once. Input Monitoring stays where it was. A permission granted before upgrading to 27.3 is kept. macOS may show a menu bar indicator that an app controls your Mac; you can hide it with the **(i)** button next to RuSwitcher in the same section.
+**macOS 27.3 and later.** Apple moved this kind of access out of Accessibility, which now lists only assistive apps, and apps can no longer request it themselves. Grant it by hand: System Settings → Privacy & Security → **System & App Protection Override**, click **+**, choose RuSwitcher, then choose **Bypass System Protections** and confirm each item. "Choose Apps" won't work: RuSwitcher works in all apps at once. Input Monitoring stays where it was. A permission granted before upgrading to 27.3 is kept. macOS also keeps an indicator in the menu bar while apps with this access run, and lists RuSwitcher there as accessing the keyboard. It goes away only when Live Activities is turned off for every app in that section (the **(i)** button next to each app).
 
 ### Technical details
 
@@ -282,14 +288,20 @@ brew install --cask ruswitcher
 
 **Сборка из исходников**
 
+RuSwitcher видит всё, что вы печатаете, поэтому его можно собрать самому из кода, который вы прочитали. У каждого релиза есть git-тег, и DMG релиза собирается из этого тега тем же `macos/build_app.sh` (плюс `macos/create_dmg.sh`, который подписывает и нотаризует его):
+
 ```bash
 git clone https://github.com/rashn/RuSwitcher.git
 cd RuSwitcher
-bash build_app.sh
-cp -R RuSwitcher.app /Applications/
+git checkout vX.Y.Z    # тег релиза, см. Releases
+RS_SIGN_ID="-" ./macos/build_app.sh
+cp -R macos/RuSwitcher.app /Applications/
 ```
 
-Требуется macOS 13+ и Xcode Command Line Tools.
+Требуется macOS 13+ и Xcode Command Line Tools. Самостоятельная сборка подписана ad hoc, из этого следуют две вещи:
+
+- macOS считает каждую новую сборку другой программой. После пересборки удалите RuSwitcher из списков разрешений кнопкой **−** и добавьте снова, иначе переключатель останется включённым, но работать не будет.
+- Выключите **Автоматически проверять обновления** в Настройках → Основные, иначе RuSwitcher предложит заменить вашу сборку релизом.
 
 ### Разрешения
 
@@ -300,7 +312,7 @@ cp -R RuSwitcher.app /Applications/
 
 Программа автоматически добавляется в списки разрешений — вам нужно только включить тумблеры. Встроенный мастер разрешений проведёт по шагам.
 
-**macOS 27.3 и новее.** Apple убрала такой доступ из "Универсального доступа" (там теперь только программы для людей с ограниченными возможностями), и программы больше не могут запросить его сами. Выдайте его вручную: Системные настройки → Конфиденциальность и безопасность → **Обход защиты системы и приложений**, нажмите **+**, выберите RuSwitcher, затем **Обойти системную защиту** и подтвердите каждый пункт. "Выбрать приложения" не подойдёт: RuSwitcher работает сразу во всех программах. "Мониторинг ввода" остался на прежнем месте. Разрешение, выданное до обновления на 27.3, сохраняется. В строке меню macOS может показывать значок, что программа управляет компьютером, его можно скрыть кнопкой **(i)** рядом с RuSwitcher в том же разделе.
+**macOS 27.3 и новее.** Apple убрала такой доступ из "Универсального доступа" (там теперь только программы для людей с ограниченными возможностями), и программы больше не могут запросить его сами. Выдайте его вручную: Системные настройки → Конфиденциальность и безопасность → **Обход защиты системы и приложений**, нажмите **+**, выберите RuSwitcher, затем **Обойти системную защиту** и подтвердите каждый пункт. "Выбрать приложения" не подойдёт: RuSwitcher работает сразу во всех программах. "Мониторинг ввода" остался на прежнем месте. Разрешение, выданное до обновления на 27.3, сохраняется. Ещё macOS держит в строке меню значок, пока работают программы с таким доступом, и RuSwitcher в нём указан с доступом к клавиатуре. Значок гаснет, только если выключить Live Activities у всех программ в этом разделе (кнопка **(i)** рядом с каждой).
 
 ### Технические детали
 

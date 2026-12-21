@@ -126,8 +126,27 @@ enum LayoutDetector {
         // Хвостовые . , ; : уже отщеплены вызывающим (#15) + walk неоднозначности, поэтому
         // сюда доходит только начальная/срединная пунктуация («`krf»→ёлка, «rf;tncz»→
         // кажется) — там трактовки-как-знак-препинания нет, а «дел.»/«думаю» отсеяны выше.
-        guard typed.allSatisfy({ $0.isLetter }) || converted.allSatisfy({ $0.isLetter }) else {
+        // #64: слова через дефис («xnj-nj» → «что-то», «gj-heccrb» → «по-русски»). Дефис на одной
+        // клавише в обеих раскладках, поэтому он есть и в набранном, и в образе, и проверка
+        // «целиком буквы» отсекала их всегда. Пропускаем только буквы через одиночные дефисы
+        // внутри, на тех же местах; «-v», «--help», «a--b» по-прежнему не слова. Словарь ниже
+        // режет по дефису и принимает образ, только если словарны все части.
+        let hyphenated = isHyphenWord(typed) && isHyphenWord(converted)
+            && hyphenOffsets(typed) == hyphenOffsets(converted)
+        guard typed.allSatisfy({ $0.isLetter }) || converted.allSatisfy({ $0.isLetter }) || hyphenated else {
             return .undecided // цифры/URL/код/почта/эмодзи
+        }
+        // Через дефис бывают и междометия, и слова по буквам («hey-ey», «шу-шу-шу», «д-е-н-ь-г-и»):
+        // словарь прощает куски в 1-2 буквы, и без этих правил они уходили в другую раскладку.
+        // Части от двух букв; двухбуквенная часть образа засчитывается, только если это частое
+        // короткое слово («из», «за», «то», «по»). Нет списка коротких слов — только части от трёх.
+        if hyphenated {
+            let convParts = converted.split(separator: "-").map { $0.lowercased() }
+            guard convParts.allSatisfy({ $0.count >= 2 }) else { return .undecided }
+            let othShort = ShortWords.common(String(otherLang.prefix(2)))
+            guard convParts.allSatisfy({ $0.count >= 3 || othShort?.contains($0) == true }) else {
+                return .undecided
+            }
         }
         // Под Caps Lock весь текст в ВЕРХНЕМ регистре — это НЕ акроним и НЕ camelCase,
         // поэтому эти два вето применяем только когда Caps Lock выключен.
@@ -223,7 +242,28 @@ enum LayoutDetector {
             if Dict.isValidWord(typed.lowercased(), lang: cur) { return .keep }
             if body.count == 2, ShortWords.common(cur)?.contains(body.lowercased()) == true { return .keep }
         }
+        // Правильно набранное слово через дефис («well-known», «что-то») не трогаем, и если хоть
+        // одна его часть — слово своего языка («hey-ey», «bu-but»): так пишут междометия и заикание.
+        if hyphenated, Dict.isAvailable(cur) {
+            if Dict.isValidWord(typed.lowercased(), lang: cur) { return .keep }
+            let curShort = ShortWords.common(cur)
+            for part in typed.split(separator: "-").map({ $0.lowercased() }) {
+                if part.count >= 3, Dict.isValidWord(part, lang: cur) { return .keep }
+                if part.count == 2, curShort?.contains(part) == true { return .keep }
+            }
+        }
         return .switchToConverted
+    }
+
+    /// Буквы через одиночные дефисы внутри, хотя бы один дефис: «что-то», «по-настоящему».
+    static func isHyphenWord(_ s: String) -> Bool {
+        guard let first = s.first, let last = s.last, first.isLetter, last.isLetter,
+              s.contains("-"), !s.contains("--") else { return false }
+        return s.allSatisfy { $0.isLetter || $0 == "-" }
+    }
+
+    static func hyphenOffsets(_ s: String) -> [Int] {
+        s.enumerated().compactMap { $0.element == "-" ? $0.offset : nil }
     }
 
     /// Тело слова без пунктуации на конце, если набранное похоже на слово (буквы, апостроф

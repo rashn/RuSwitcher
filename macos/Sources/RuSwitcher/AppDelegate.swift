@@ -145,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func offerExceptionAfterUndo() {
         guard let last = lastAutoConverted, Date().timeIntervalSince(last.at) < 8 else { return }
         lastAutoConverted = nil
+        guard SettingsManager.shared.learnPromptEnabled else { return }   // #65
         let word = last.word
         let key = word.lowercased()
         guard !offeredExceptionWords.contains(key) else { return }
@@ -155,7 +156,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.messageText = L10n.learnQuestion(word)
         alert.addButton(withTitle: L10n.learnAdd)
         alert.addButton(withTitle: L10n.learnNotNow)
-        if alert.runModal() == .alertFirstButtonReturn {
+        // #65: «Больше не спрашивать». Вернуть — в Настройках → Автоконвертация.
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = L10n.learnDontAsk
+        let response = alert.runModal()
+        if alert.suppressionButton?.state == .on {
+            SettingsManager.shared.learnPromptEnabled = false
+            settingsController.reloadExceptionLists()
+            rslog("learn: prompt turned off")
+        }
+        if response == .alertFirstButtonReturn {
             var list = SettingsManager.shared.deniedWords
             list.append(word)
             SettingsManager.shared.deniedWords = list

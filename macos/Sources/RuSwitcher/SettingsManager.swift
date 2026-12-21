@@ -68,6 +68,7 @@ final class SettingsManager: @unchecked Sendable {
         static let wordEndOnTab = "com.ruswitcher.wordEnd.tab"
         static let fixTwoCaps = "com.ruswitcher.fixTwoCaps"
         static let fixTypos = "com.ruswitcher.fixTypos"
+        static let learnPromptOff = "com.ruswitcher.learnPromptOff"
         static let abbreviations = "com.ruswitcher.abbreviations"
     }
 
@@ -475,6 +476,13 @@ final class SettingsManager: @unchecked Sendable {
     var fixTypos: Bool {
         get { defaults.bool(forKey: Keys.fixTypos) }
         set { defaults.set(newValue, forKey: Keys.fixTypos) }
+    }
+
+    /// #65: спрашивать «Всегда оставлять без замены?» после отмены автоконвертации. Хранится
+    /// отрицанием, чтобы у всех, кто не трогал настройку, вопрос остался включённым.
+    var learnPromptEnabled: Bool {
+        get { !defaults.bool(forKey: Keys.learnPromptOff) }
+        set { defaults.set(!newValue, forKey: Keys.learnPromptOff) }
     }
 
     /// Автозамена «сокращение → текст». Хранится массивом словарей; при записи чистится.

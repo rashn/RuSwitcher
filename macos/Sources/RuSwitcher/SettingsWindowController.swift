@@ -23,6 +23,7 @@ final class SettingsWindowController {
     private var exceptionEditors: [ExceptionListEditor] = []
     private var abbreviationEditor: AbbreviationEditor?
     private var freqPacksCheckbox: NSButton?
+    private var learnPromptCheckbox: NSButton?
     private var flagSizePopup: NSPopUpButton?
     private var freqPacksStatus: NSTextField?
 
@@ -722,6 +723,14 @@ final class SettingsWindowController {
             set: { SettingsManager.shared.deniedApps = $0 },
             isProtected: { AutoSwitchPolicy.protectedApps.contains($0) }))
 
+        // #65: вопрос «Всегда оставлять без замены?» после отмены автоконвертации
+        let learn = NSButton(checkboxWithTitle: L10n.settingsLearnPrompt, target: self, action: #selector(learnPromptChanged))
+        learn.frame = NSRect(x: 20, y: y - 22, width: 420, height: 22)
+        learn.state = SettingsManager.shared.learnPromptEnabled ? .on : .off
+        view.addSubview(learn)
+        learnPromptCheckbox = learn
+        y -= 30
+
         addSection(L10n.settingsExceptionsNever, ExceptionListEditor(
             kind: .words,
             get: { SettingsManager.shared.deniedWords },
@@ -1147,6 +1156,7 @@ final class SettingsWindowController {
     func reloadExceptionLists() {
         exceptionEditors.forEach { $0.reload() }
         abbreviationEditor?.reload()
+        learnPromptCheckbox?.state = SettingsManager.shared.learnPromptEnabled ? .on : .off
     }
 
     /// Галочка и строка «Установлено: RU 50 000 · EN 30 000» по фактическому состоянию.
@@ -1182,6 +1192,10 @@ final class SettingsWindowController {
 
     @objc private func fixTyposChanged(_ sender: NSButton) {
         SettingsManager.shared.fixTypos = sender.state == .on
+    }
+
+    @objc private func learnPromptChanged(_ sender: NSButton) {
+        SettingsManager.shared.learnPromptEnabled = sender.state == .on
     }
 
     @objc private func autoConvertChanged(_ sender: NSButton) {
