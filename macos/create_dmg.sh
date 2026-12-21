@@ -134,6 +134,12 @@ mkdir -p "$MOUNT_DIR/.background"
 cp "$BACKGROUND" "$MOUNT_DIR/.background/background.png"
 
 # 5. Apply Finder settings via AppleScript
+# Finder подхватывает свежий том не сразу: на занятой машине AppleScript спрашивал диск
+# раньше и падал с -1728 («Не удается получить disk»). Ждём до 30 с, пока Finder его увидит.
+for _ in $(seq 1 30); do
+    if osascript -e "tell application \"Finder\" to exists disk \"$VOL_NAME\"" 2>/dev/null | grep -q true; then break; fi
+    sleep 1
+done
 echo "→ Configuring Finder view..."
 osascript <<APPLESCRIPT
 tell application "Finder"
