@@ -16,9 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var monitoringActive = false
     private var tapChecks: Task<Void, Never>?
     private var tapWatchdog: Timer?
-    private var watchdogBaseline: (system: UInt32, tap: Int)?
+    private var watchdogBaseline: (system: UInt32, tap: Int, secure: Bool)?
     private var deafWindows = 0
-    private var lastDeafRecovery = Date.distantPast
+    private var lastDeafRecovery = -TimeInterval.infinity   // по systemUptime: часы при входе могут прыгнуть
+    private var deafCooldown: TimeInterval = 60
+    private var sessionOnConsole = true
+    private var tapObserversInstalled = false
     private var caretIndicator: CaretIndicator?   // issue #10: флаг у каретки (бета, по умолчанию OFF)
     private var startedAsLoginItem = false
     private let secureNotice = SecureInputNotice()  // issue #27: подсказка о защ. вводе без кражи фокуса
@@ -349,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               attempt < 10 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 5 : 30)) { [weak self] in
             guard let self else { return }
-            guard NSApp.modalWindow == nil, !self.permissionsAlertShown else {
+            guard NSApp.modalWindow == nil, !self.permissionsAlertShown, self.monitoringActive else {
                 self.scheduleLiveActivityNotice(attempt: attempt + 1)
                 return
             }
@@ -563,8 +566,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         monitoringActive = true
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        if !tapObserversInstalled {   // startMonitoring бывает повторно (разрешения вернули на ходу)
+            tapObserversInstalled = true
+            let nc = NSWorkspace.shared.notificationCenter
+            nc.addObserver(self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+            nc.addObserver(self, selector: #selector(sessionBecameActive(_:)),
+                           name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+            nc.addObserver(self, selector: #selector(sessionResignedActive(_:)),
+                           name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        }
         scheduleTapChecks()
         startTapWatchdog()
         keyboardMonitor.onWordBoundary = { [weak self] in
@@ -1439,17 +1449,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Пересоздаёт event tap и, если создание не удалось (например, session-tap отклонён),
     /// ретраит — иначе тумблер «вкл», а tap'а нет, и приложение молча не реагирует на триггер.
     private func reconfigureTap() {
+        // Мониторинг не запущен (нет разрешений или tap ещё не создался) — tap не создаём:
+        // startMonitoring прочтёт новые настройки сам, а лишний tap дал бы двойную обработку.
+        guard monitoringActive else { return }
+        watchdogBaseline = nil   // режим удалёнки меняет счётчик сторожа (hid ↔ session)
+        deafWindows = 0
         guard !keyboardMonitor.reconfigure() else { return }
         rslog("reconfigure failed (tap denied) — retry in 3s")
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.monitoringActive else { return }
-            if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
+            if self.recoverTap().needsRecovery { self.scheduleTapChecks() }
         }
     }
 
     @objc private func didWake(_ notification: Notification) {
         watchdogBaseline = nil   // счётчик за время сна сторожу не показатель
         scheduleTapChecks(afterWake: true)
+    }
+
+    /// Быстрое переключение пользователей: пока сессия не на экране, HID-счётчик растёт от
+    /// чужого ввода, а наш tap законно глух — сторож молчит. Вернулись — проверяем tap сразу.
+    @objc private func sessionResignedActive(_ notification: Notification) {
+        sessionOnConsole = false
+    }
+
+    @objc private func sessionBecameActive(_ notification: Notification) {
+        sessionOnConsole = true
+        watchdogBaseline = nil
+        deafWindows = 0
+        scheduleTapChecks(afterWake: true)
+    }
+
+    /// Разрешения сняли на ходу (#62: человек убрал RuSwitcher из списка). Пересоздавать tap
+    /// тихо бессмысленно, а запрос системы всплыл бы посреди набора: останавливаемся и
+    /// объясняем штатным путём; когда доступ вернут, мониторинг поднимется заново.
+    private func stopIfPermissionsLost() -> Bool {
+        guard !Self.permissionsGranted else { return false }
+        rslog("Permissions lost while running — stopping tap")
+        tapChecks?.cancel()
+        keyboardMonitor.stop()
+        monitoringActive = false
+        runPermissionWizard()
+        return true
+    }
+
+    /// Восстановление tap с проверкой разрешений: без них только останавливаемся.
+    @discardableResult
+    private func recoverTap(force: Bool = false) -> KeyboardMonitor.TapHealth {
+        let state = keyboardMonitor.checkTapHealth()
+        guard state.needsRecovery || (force && state == .enabled) else { return state }
+        if stopIfPermissionsLost() { return .suspended }
+        return keyboardMonitor.recoverTapIfNeeded(force: force)
     }
 
     /// Самопроверка tap через 5, 15 и 30 с после старта (после сна — ещё и сразу): пропал,
@@ -1460,7 +1510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for delay in (afterWake ? [0, 5, 10, 15] : [5, 10, 15]) {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard !Task.isCancelled, let self, self.monitoringActive else { return }
-                let state = self.keyboardMonitor.recoverTapIfNeeded()
+                let state = self.recoverTap()
                 if delay == 15 && state.needsRecovery { self.scheduleTapChecks() }
             }
         }
@@ -1488,17 +1538,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsManager.shared.remoteDesktopMode ? .combinedSessionState : .hidSystemState
         let system = CGEventSource.counterForEventType(source, eventType: .keyDown)
         let tap = keyboardMonitor.seenKeyDowns
-        defer { watchdogBaseline = (system, tap) }
+        let secure = AutoSwitchPolicy.secureInputActive
+        defer { watchdogBaseline = (system, tap, secure) }
         guard let base = watchdogBaseline else { return }
-        if AutoSwitchPolicy.secureInputActive || keyboardMonitor.isSuspended { deafWindows = 0; return }
+        if tap != base.tap { deafWindows = 0; deafCooldown = 60; return }   // tap слышит
+        // Законная глухота: чужая сессия на экране, поле пароля на любом конце окна.
+        guard sessionOnConsole, !secure, !base.secure, !keyboardMonitor.isSuspended else {
+            deafWindows = 0; return
+        }
         let typed = system &- base.system
-        guard typed >= 8, tap == base.tap else { deafWindows = 0; return }
+        guard typed >= 8 else { deafWindows = 0; return }
         deafWindows += 1
-        guard deafWindows >= 2, Date().timeIntervalSince(lastDeafRecovery) > 60 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard deafWindows >= 2, now - lastDeafRecovery > deafCooldown else { return }
+        // Глух и после прошлого пересоздания — значит, нажатия съедает кто-то выше (Barrier,
+        // Universal Control, другой перехватчик): пересоздание не поможет, реже пробуем.
+        if now - lastDeafRecovery < deafCooldown * 3 { deafCooldown = min(deafCooldown * 2, 1800) }
         deafWindows = 0
-        lastDeafRecovery = Date()
-        rslog("Event tap deaf: \(typed) key presses in 10s, none seen — recreating")
-        keyboardMonitor.recoverTapIfNeeded(force: true)
+        lastDeafRecovery = now
+        rslog("Event tap deaf: \(typed) key presses in 10s, none seen — recreating (next ≥\(Int(deafCooldown))s)")
+        if recoverTap(force: true).needsRecovery { scheduleTapChecks() }
     }
 
     @objc private func recheckPermissions() {

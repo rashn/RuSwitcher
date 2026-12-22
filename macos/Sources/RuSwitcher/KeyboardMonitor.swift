@@ -116,7 +116,7 @@ final class KeyboardMonitor: @unchecked Sendable {
         rslog("Event tap health: \(state.rawValue)\(force ? " (deaf)" : "")")
         guard state.needsRecovery || (force && state == .enabled) else { return state }
         fullReset()   // пока tap не работал, текст в поле мог измениться
-        reconfigure()
+        reconfigure(requestAccess: false)   // без системного запроса посреди набора
         let result = checkTapHealth()
         rslog("Event tap after recovery: \(result.rawValue)")
         return result
@@ -158,14 +158,18 @@ final class KeyboardMonitor: @unchecked Sendable {
 
     func start(
         onAltTap: @escaping () -> Void,
-        onAltReconvert: @escaping () -> Void
+        onAltReconvert: @escaping () -> Void,
+        requestAccess: Bool = true
     ) -> Bool {
+        // Второй tap поверх живого обрабатывал бы каждое нажатие дважды (буфер слова удваивается,
+        // конвертация стирает чужой текст): старый всегда закрываем перед созданием нового.
+        if eventTap != nil { stop() }
         self.onAltTap = onAltTap
         self.onAltReconvert = onAltReconvert
 
         let precheck = CGPreflightListenEventAccess()
         rslog("Preflight check = \(precheck)")
-        if !precheck {
+        if !precheck && requestAccess {
             rslog("Requesting access...")
             CGRequestListenEventAccess()
         }
@@ -241,11 +245,11 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// Перезапускает tap с актуальным конфигом триггера. Нужен при смене настройки —
     /// особенно при переключении на/с Caps Lock, т.к. меняется режим tap (consume).
     @discardableResult
-    func reconfigure() -> Bool {
+    func reconfigure(requestAccess: Bool = true) -> Bool {
         guard let t = onAltTap, let r = onAltReconvert else { return false }
         rslog("Reconfiguring trigger…")
         stop()
-        return start(onAltTap: t, onAltReconvert: r)
+        return start(onAltTap: t, onAltReconvert: r, requestAccess: requestAccess)
     }
 
     func markConverted() {
