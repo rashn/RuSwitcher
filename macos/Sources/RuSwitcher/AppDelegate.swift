@@ -1490,26 +1490,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 3 с; вернулись — просто восстанавливаем tap. Нет — ждём паузы в наборе (до минуты):
     /// системный запрос и наше окно не должны всплыть посреди слова, где Enter нажал бы кнопку.
     /// Потом останавливаем tap и объясняем штатным путём; доступ вернут — мониторинг поднимется.
-    private func handlePermissionsMaybeLost() {
+    private func handlePermissionsMaybeLost(force: Bool) {
         guard !permissionLossCheck else { return }
         permissionLossCheck = true
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard let self else { return }
             defer { self.permissionLossCheck = false }
-            guard self.monitoringActive else { return }
-            if Self.permissionsGranted {
-                if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
-                return
-            }
-            for _ in 0..<60 {
-                if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) >= 3 { break }
+            // Пауза в наборе — по тому же счётчику, что у сторожа: в удалёнке нажатия приходят
+            // в сессию, а не в HID. Без верхней границы: пока человек печатает, окно не показываем
+            // (tap без разрешений всё равно бесполезен, ждать ничего не стоит).
+            let source: CGEventSourceStateID =
+                SettingsManager.shared.remoteDesktopMode ? .combinedSessionState : .hidSystemState
+            while true {
+                guard self.monitoringActive else { return }
+                if Self.permissionsGranted {   // чтение отставало: доступ на месте, чиним tap
+                    if self.keyboardMonitor.recoverTapIfNeeded(force: force).needsRecovery { self.scheduleTapChecks() }
+                    return
+                }
+                if CGEventSource.secondsSinceLastEventType(source, eventType: .keyDown) >= 3 { break }
                 try? await Task.sleep(for: .seconds(1))
-            }
-            guard self.monitoringActive else { return }
-            if Self.permissionsGranted {
-                if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
-                return
             }
             rslog("Permissions lost while running — stopping tap")
             self.tapChecks?.cancel()
@@ -1524,7 +1524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func recoverTap(force: Bool = false) -> KeyboardMonitor.TapHealth {
         let state = keyboardMonitor.checkTapHealth()
         guard state.needsRecovery || (force && state == .enabled) else { return state }
-        if !Self.permissionsGranted { handlePermissionsMaybeLost(); return .suspended }
+        if !Self.permissionsGranted { handlePermissionsMaybeLost(force: force); return .suspended }
         return keyboardMonitor.recoverTapIfNeeded(force: force)
     }
 
@@ -1559,7 +1559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkTapDeafness() {
-        guard monitoringActive else { return }
+        guard monitoringActive, !permissionLossCheck else { return }   // идёт перепроверка разрешений
         let source: CGEventSourceStateID =
             SettingsManager.shared.remoteDesktopMode ? .combinedSessionState : .hidSystemState
         let system = CGEventSource.counterForEventType(source, eventType: .keyDown)
