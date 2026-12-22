@@ -14,6 +14,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var iconRefreshTimer: Timer?
     private var updateCheckTimer: Timer?   // периодическая авто-проверка обновлений, пока приложение работает
     private var monitoringActive = false
+    private var tapChecks: Task<Void, Never>?
+    private var tapWatchdog: Timer?
+    private var watchdogBaseline: (system: UInt32, tap: Int)?
+    private var deafWindows = 0
+    private var lastDeafRecovery = Date.distantPast
     private var caretIndicator: CaretIndicator?   // issue #10: флаг у каретки (бета, по умолчанию OFF)
     private var startedAsLoginItem = false
     private let secureNotice = SecureInputNotice()  // issue #27: подсказка о защ. вводе без кражи фокуса
@@ -29,7 +34,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // offerLaunchAtLoginIfNeeded выставляет launchAtLoginAsked уже на этом же
         // первом запуске, иначе «Что нового» ложно показалось бы на свежей установке.
         let ranBefore = SettingsManager.shared.launchAtLoginAsked
-        runPermissionWizard()
+        if startedAsLoginItem && SettingsManager.shared.permissionsWereGranted {
+            // Автозапуск при входе: сессия и проверка разрешений оживают не сразу, а tap,
+            // созданный слишком рано, мог остаться нерабочим до перезапуска (письмо 22.12,
+            // Intel, macOS 26). Ждём от 3 с и, пока разрешения не видны, до 30 с; потом —
+            // штатный путь, он и покажет окно, если доступ правда отозван.
+            Task { [weak self] in
+                for elapsed in 1...30 {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !monitoringActive, permissionCheckTimer == nil else { return }
+                    if Self.shouldStartAtLogin(seconds: elapsed, granted: Self.permissionsGranted) {
+                        rslog("Login start after \(elapsed)s")
+                        runPermissionWizard()
+                        showWhatsNewIfNeeded(hasRunBefore: ranBefore)
+                        showBetaWhatsNewIfNeeded()
+                        return
+                    }
+                }
+            }
+        } else {
+            runPermissionWizard()
+        }
         showWhatsNewIfNeeded(hasRunBefore: ranBefore)
         showBetaWhatsNewIfNeeded()   // отдельная витрина для бет (текст из бета-фида)
         scheduleLiveActivityNotice()   // macOS 27.3: один раз объяснить значок в строке меню (#62)
@@ -260,6 +285,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static var permissionsGranted: Bool { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
 
+    nonisolated static func shouldStartAtLogin(seconds: Int, granted: Bool) -> Bool {
+        seconds >= 30 || (seconds >= 3 && granted)
+    }
+
     /// macOS 27.3+: раздел «Универсальный доступ» только для программ помощи людям с
     /// ограниченными возможностями, кнопки + там нет, AXIsProcessTrustedWithOptions окно не
     /// показывает. Остальным доступ выдаётся вручную в «Обход защиты системы и приложений»
@@ -311,9 +340,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// macOS 27.3 держит в строке меню значок со списком программ с доступом «Обход защиты
     /// системы и приложений»; у RuSwitcher там «доступ к клавиатуре и мыши» постоянно, потому что
-    /// он слушает клавиатуру (#62: человек испугался и снял доступ). Всплывающих окон нет, значок
-    /// гаснет, только когда Live Activities выключены у ВСЕХ программ списка. Убрать его из кода
-    /// нельзя. Один раз объясняем, что это, и где выключить. Поверх другого окна не кладём: ждём, пока закроют «Что нового» или
+    /// он слушает клавиатуру (#62: человек испугался и снял доступ). Всплывающих окон нет, на
+    /// значок не влияют ни Live Activities, ни режим tap; скрыть его нельзя. Один раз объясняем,
+    /// что это и что так и должно быть. Поверх другого окна не кладём: ждём, пока закроют «Что нового» или
     /// запрос прав; не дождались за ~5 минут — покажем при следующем запуске.
     private func scheduleLiveActivityNotice(attempt: Int = 0) {
         guard Self.usesProtectionOverride, !SettingsManager.shared.liveActivityNoticeShown,
@@ -336,13 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.alertStyle = .informational
         alert.messageText = L10n.liveActivityTitle
         alert.informativeText = L10n.liveActivityText
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: L10n.permissionsMissingOpen)
+        alert.addButton(withTitle: "OK")   // в настройках менять нечего: значок не скрыть (#62)
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
-            NSWorkspace.shared.open(url)
-        }
+        alert.runModal()
     }
 
     /// Подтверждение при ручной проверке, когда все разрешения уже выданы
@@ -416,6 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Start Monitoring
 
     private func startMonitoring() {
+        guard !monitoringActive else { return }   // второй вызов создал бы второй tap
         permissionCheckTimer?.invalidate()
         permissionCheckTimer = nil
 
@@ -537,6 +563,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         monitoringActive = true
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        scheduleTapChecks()
+        startTapWatchdog()
         keyboardMonitor.onWordBoundary = { [weak self] in
             self?.handleAutoConvert()
         }
@@ -1412,8 +1442,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !keyboardMonitor.reconfigure() else { return }
         rslog("reconfigure failed (tap denied) — retry in 3s")
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            if self?.keyboardMonitor.reconfigure() == false { rslog("reconfigure retry failed") }
+            guard let self, self.monitoringActive else { return }
+            if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
         }
+    }
+
+    @objc private func didWake(_ notification: Notification) {
+        watchdogBaseline = nil   // счётчик за время сна сторожу не показатель
+        scheduleTapChecks(afterWake: true)
+    }
+
+    /// Самопроверка tap через 5, 15 и 30 с после старта (после сна — ещё и сразу): пропал,
+    /// испорчен или выключен — пересоздаём. Не поднялся и к 30 с — новый круг проверок.
+    private func scheduleTapChecks(afterWake: Bool = false) {
+        tapChecks?.cancel()
+        tapChecks = Task { [weak self] in
+            for delay in (afterWake ? [0, 5, 10, 15] : [5, 10, 15]) {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard !Task.isCancelled, let self, self.monitoringActive else { return }
+                let state = self.keyboardMonitor.recoverTapIfNeeded()
+                if delay == 15 && state.needsRecovery { self.scheduleTapChecks() }
+            }
+        }
+    }
+
+    /// «Глухой» tap: создан, включён, порт цел, а событий не получает. Самопроверка его не
+    /// видит, поэтому сверяемся с системным счётчиком нажатий (разрешений не требует, растёт
+    /// при любом вводе). Два 10-секундных окна подряд, когда нажатий было 8+, а tap не увидел
+    /// ни одного, — пересоздаём tap, не чаще раза в минуту. Защищённый ввод (поле пароля)
+    /// глушит tap законно, такие окна не считаем.
+    private func startTapWatchdog() {
+        tapWatchdog?.invalidate()
+        watchdogBaseline = nil
+        deafWindows = 0
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkTapDeafness() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tapWatchdog = timer
+    }
+
+    private func checkTapDeafness() {
+        guard monitoringActive else { return }
+        let source: CGEventSourceStateID =
+            SettingsManager.shared.remoteDesktopMode ? .combinedSessionState : .hidSystemState
+        let system = CGEventSource.counterForEventType(source, eventType: .keyDown)
+        let tap = keyboardMonitor.seenKeyDowns
+        defer { watchdogBaseline = (system, tap) }
+        guard let base = watchdogBaseline else { return }
+        if AutoSwitchPolicy.secureInputActive || keyboardMonitor.isSuspended { deafWindows = 0; return }
+        let typed = system &- base.system
+        guard typed >= 8, tap == base.tap else { deafWindows = 0; return }
+        deafWindows += 1
+        guard deafWindows >= 2, Date().timeIntervalSince(lastDeafRecovery) > 60 else { return }
+        deafWindows = 0
+        lastDeafRecovery = Date()
+        rslog("Event tap deaf: \(typed) key presses in 10s, none seen — recreating")
+        keyboardMonitor.recoverTapIfNeeded(force: true)
     }
 
     @objc private func recheckPermissions() {
@@ -1612,6 +1697,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() {
+        monitoringActive = false
+        tapChecks?.cancel()
+        tapWatchdog?.invalidate()
         textConverter.flushPendingClipboardRestore()
         perAppLayoutManager.stop()
         keyboardMonitor.stop()

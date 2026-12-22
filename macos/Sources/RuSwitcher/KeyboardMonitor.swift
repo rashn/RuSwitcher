@@ -80,6 +80,47 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// Активен ли tap (.defaultTap): тогда он держит каждое событие до ответа колбэка.
     private(set) var tapIsActive = false
     private var suspendDepth = 0
+    var isSuspended: Bool { suspendDepth > 0 }
+    /// Сколько нажатий увидел tap (и свои события тоже): сторож сверяет с системным счётчиком.
+    fileprivate(set) var seenKeyDowns = 0
+
+    /// Состояние tap для самопроверки после старта, входа в систему и сна (по присланному патчу,
+    /// письмо 22.12: после входа на Intel tap переставал работать до перезапуска).
+    enum TapHealth: String {
+        case suspended, missing, invalid, disabled, enabled
+
+        static func check(suspended: Bool, present: Bool, valid: @autoclosure () -> Bool,
+                          enabled: @autoclosure () -> Bool) -> Self {
+            if suspended { return .suspended }
+            guard present else { return .missing }
+            guard valid() else { return .invalid }
+            return enabled() ? .enabled : .disabled
+        }
+
+        var needsRecovery: Bool { self != .enabled && self != .suspended }
+    }
+
+    func checkTapHealth() -> TapHealth {
+        TapHealth.check(
+            suspended: suspendDepth > 0, present: eventTap != nil,
+            valid: eventTap.map { CFMachPortIsValid($0) } == true
+                && runLoopSource.map { CFRunLoopSourceIsValid($0) } == true,
+            enabled: eventTap.map { CGEvent.tapIsEnabled(tap: $0) } == true)
+    }
+
+    /// Пересоздаёт tap, если он пропал, испорчен или выключен; force — ещё и «глухой» tap,
+    /// который по всем признакам исправен, но событий не получает (решает сторож в AppDelegate).
+    @discardableResult
+    func recoverTapIfNeeded(force: Bool = false) -> TapHealth {
+        let state = checkTapHealth()
+        rslog("Event tap health: \(state.rawValue)\(force ? " (deaf)" : "")")
+        guard state.needsRecovery || (force && state == .enabled) else { return state }
+        fullReset()   // пока tap не работал, текст в поле мог измениться
+        reconfigure()
+        let result = checkTapHealth()
+        rslog("Event tap after recovery: \(result.rawValue)")
+        return result
+    }
     /// issue #10: любой ввод/клик пользователя — чтобы спрятать флаг у каретки во время печати.
     var onUserInput: (() -> Void)?
     /// issue #10: включена ли фича флага-у-каретки. Гейтит диспатч onUserInput на горячем пути,
@@ -178,15 +219,17 @@ final class KeyboardMonitor: @unchecked Sendable {
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        rslog("Event tap created and enabled successfully")
+        rslog("Event tap created, enabled=\(CGEvent.tapIsEnabled(tap: tap))")
         return true
     }
 
     func stop() {
         tapIsActive = false
         suspendDepth = 0
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
+        // Порт освобождаем, а не только выключаем: иначе каждый reconfigure оставлял в системе
+        // мёртвый tap.
+        if let tap = eventTap, CFMachPortIsValid(tap) {
+            CFMachPortInvalidate(tap)
         }
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -651,7 +694,9 @@ private func keyboardCallback(
 
     // Любое нажатие, увиденное tap'ом (и свои события тоже), — для keyPressedSince.
     if type == .keyDown, let userInfo {
-        Unmanaged<KeyboardMonitor>.fromOpaque(userInfo).takeUnretainedValue().lastSeenKeyDown = Date()
+        let monitor = Unmanaged<KeyboardMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+        monitor.lastSeenKeyDown = Date()
+        monitor.seenKeyDowns &+= 1
     }
 
     // Игнорируем собственные симулированные события по маркеру
