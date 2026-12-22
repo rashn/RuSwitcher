@@ -251,10 +251,16 @@ bool read_unicode_text(std::wstring& text) noexcept {
     return copied;
 }
 
-bool wait_for_text(DWORD initial_sequence, DWORD timeout_ms, std::wstring& text) noexcept {
+bool wait_for_text(DWORD initial_sequence, DWORD timeout_ms, const InputTarget& target,
+                   std::wstring& text, DWORD& copied_sequence) noexcept {
     const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     while (GetTickCount64() < deadline) {
-        if (GetClipboardSequenceNumber() != initial_sequence && read_unicode_text(text)) return true;
+        if (!still_focused(target)) return false;
+        const DWORD sequence = GetClipboardSequenceNumber();
+        if (sequence != initial_sequence) {
+            copied_sequence = sequence;
+            return read_unicode_text(text) && GetClipboardSequenceNumber() == sequence;
+        }
         Sleep(15);
     }
     return false;
@@ -277,6 +283,7 @@ bool send_native_copy() noexcept {
 struct ClipboardSnapshot::Impl {
     std::vector<ClipboardItem> items;
     bool captured{};
+    DWORD sequence{};
 };
 
 ClipboardSnapshot::ClipboardSnapshot() noexcept : impl_(new Impl) {}
@@ -285,6 +292,7 @@ ClipboardSnapshot::~ClipboardSnapshot() { delete impl_; }
 bool ClipboardSnapshot::capture() noexcept {
     impl_->items.clear();
     impl_->captured = false;
+    impl_->sequence = GetClipboardSequenceNumber();
 
     IDataObject* source{};
     const HRESULT clipboard_result = OleGetClipboard(&source);
@@ -302,25 +310,49 @@ bool ClipboardSnapshot::capture() noexcept {
 
     FORMATETC format{};
     ULONG fetched{};
-    while (enumerator->Next(1, &format, &fetched) == S_OK && fetched == 1) {
-        STGMEDIUM medium{};
-        if (SUCCEEDED(source->GetData(&format, &medium))) {
+    bool complete = true;
+    HRESULT next{};
+    constexpr DWORD media[]{TYMED_HGLOBAL, TYMED_FILE, TYMED_ISTREAM, TYMED_ISTORAGE,
+                            TYMED_GDI, TYMED_MFPICT, TYMED_ENHMF};
+    constexpr DWORD supported_media = TYMED_HGLOBAL | TYMED_FILE | TYMED_ISTREAM |
+                                       TYMED_ISTORAGE | TYMED_GDI | TYMED_MFPICT | TYMED_ENHMF;
+    while ((next = enumerator->Next(1, &format, &fetched)) == S_OK && fetched == 1) {
+        if (!format.tymed || (format.tymed & ~supported_media)) complete = false;
+        for (const DWORD type : media) {
+            if (!complete || !(format.tymed & type)) continue;
+            FORMATETC requested = format;
+            requested.tymed = type;
+            STGMEDIUM medium{};
+            if (FAILED(source->GetData(&requested, &medium)) || medium.tymed != type) {
+                if (medium.tymed != TYMED_NULL) ReleaseStgMedium(&medium);
+                complete = false;
+                break;
+            }
             ClipboardItem item;
-            item.format = clone_format(format);
+            item.format = clone_format(requested);
             item.medium = medium;
             if (!format.ptd || item.format.ptd) impl_->items.push_back(std::move(item));
+            else complete = false;
         }
         if (format.ptd) CoTaskMemFree(format.ptd);
         format = {};
+        if (!complete) break;
     }
     enumerator->Release();
     source->Release();
+    if (!complete || FAILED(next) || impl_->sequence != GetClipboardSequenceNumber()) {
+        impl_->items.clear();
+        return false;
+    }
     impl_->captured = true;
     return true;
 }
 
-bool ClipboardSnapshot::restore() noexcept {
-    if (!impl_->captured) return false;
+DWORD ClipboardSnapshot::sequence() const noexcept { return impl_->sequence; }
+
+bool ClipboardSnapshot::restore_if_unchanged(DWORD expected_sequence) noexcept {
+    if (!impl_->captured || !expected_sequence ||
+        GetClipboardSequenceNumber() != expected_sequence) return false;
     if (impl_->items.empty()) {
         const bool cleared = clear_clipboard();
         impl_->captured = false;
@@ -334,18 +366,22 @@ bool ClipboardSnapshot::restore() noexcept {
     return SUCCEEDED(set) && SUCCEEDED(flush);
 }
 
-bool copy_current_selection(std::wstring& text) noexcept {
+bool copy_current_selection(const InputTarget& target, DWORD expected_sequence, std::wstring& text,
+                            DWORD& copied_sequence) noexcept {
     text.clear();
+    copied_sequence = 0;
     wait_for_modifiers_released();
-    DWORD sequence = GetClipboardSequenceNumber();
-    if (send_native_copy() && wait_for_text(sequence, 250, text)) return true;
+    if (!still_focused(target) || GetClipboardSequenceNumber() != expected_sequence)
+        return false;
+    const DWORD sequence = GetClipboardSequenceNumber();
+    if (send_native_copy() &&
+        wait_for_text(sequence, 250, target, text, copied_sequence)) return true;
 
     // Custom/Chromium/terminal controls often expose no useful focused HWND. Fall back to the
     // same user-level copy command in every app, still without executable-name routing.
-    if (!clear_clipboard()) return false;
-    sequence = GetClipboardSequenceNumber();
+    if (!still_focused(target) || GetClipboardSequenceNumber() != sequence) return false;
     if (!send_copy_chord()) return false;
-    return wait_for_text(sequence, 650, text);
+    return wait_for_text(sequence, 650, target, text, copied_sequence);
 }
 
 }  // namespace ruswitcher

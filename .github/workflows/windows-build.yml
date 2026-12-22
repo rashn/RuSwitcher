@@ -28,6 +28,9 @@ jobs:
         run: cmake -S windows/native -B build/native-${{ matrix.architecture }} -A ${{ matrix.architecture }}
       - name: Build compact native target
         run: cmake --build build/native-${{ matrix.architecture }} --config Release
+      - name: Test native conversion rules
+        if: matrix.architecture == 'x64'
+        run: ctest --test-dir build/native-${{ matrix.architecture }} -C Release --output-on-failure
       - name: Enforce standalone executable budget
         shell: pwsh
         run: >

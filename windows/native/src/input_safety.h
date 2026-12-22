@@ -1,5 +1,20 @@
 #pragma once
 
+#include <windows.h>
+
 namespace ruswitcher {
-bool is_protected_foreground() noexcept;
+
+enum class InputSafety { Editable, Protected, Unknown };
+
+struct InputTarget {
+    HWND foreground{};
+    HWND focused{};
+    DWORD thread{};
+};
+
+bool capture_input_target(InputTarget& target) noexcept;
+bool same_input_target(const InputTarget& left, const InputTarget& right) noexcept;
+bool still_focused(const InputTarget& target) noexcept;
+InputSafety inspect_input_target(InputTarget& target) noexcept;
+
 }

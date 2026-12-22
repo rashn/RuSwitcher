@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include "input_safety.h"
 
 #include <string>
 
@@ -15,13 +16,15 @@ public:
     ClipboardSnapshot& operator=(const ClipboardSnapshot&) = delete;
 
     bool capture() noexcept;
-    bool restore() noexcept;
+    DWORD sequence() const noexcept;
+    bool restore_if_unchanged(DWORD expected_sequence) noexcept;
 
 private:
     struct Impl;
     Impl* impl_;
 };
 
-bool copy_current_selection(std::wstring& text) noexcept;
+bool copy_current_selection(const InputTarget& target, DWORD expected_sequence, std::wstring& text,
+                            DWORD& copied_sequence) noexcept;
 
 }  // namespace ruswitcher

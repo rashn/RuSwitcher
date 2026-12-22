@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include "clipboard.h"
+#include "conversion_core.h"
 #include "diagnostics.h"
 #include "input_safety.h"
 
@@ -171,21 +172,6 @@ std::wstring convert_text(const std::wstring& text, HKL source, HKL target) {
     return result;
 }
 
-bool is_trailing_punctuation(wchar_t character) noexcept {
-    switch (character) {
-        case L',':
-        case L'.':
-        case L'!':
-        case L'?':
-        case L';':
-        case L':':
-        case L')':
-            return true;
-        default:
-            return false;
-    }
-}
-
 INPUT key_input(WORD vk, WORD scan, DWORD flags) noexcept {
     INPUT input{};
     input.type = INPUT_KEYBOARD;
@@ -196,12 +182,11 @@ INPUT key_input(WORD vk, WORD scan, DWORD flags) noexcept {
     return input;
 }
 
-bool send_line_selection() noexcept {
-    INPUT inputs[]{key_input(VK_HOME, 0, 0),
+bool send_line_prefix_selection() noexcept {
+    // macOS parity: convert only the text before the caret, never the suffix to its right.
+    INPUT inputs[]{key_input(VK_SHIFT, 0, 0),
+                   key_input(VK_HOME, 0, 0),
                    key_input(VK_HOME, 0, KEYEVENTF_KEYUP),
-                   key_input(VK_SHIFT, 0, 0),
-                   key_input(VK_END, 0, 0),
-                   key_input(VK_END, 0, KEYEVENTF_KEYUP),
                    key_input(VK_SHIFT, 0, KEYEVENTF_KEYUP)};
     return SendInput(static_cast<UINT>(std::size(inputs)), inputs, sizeof(INPUT)) ==
            std::size(inputs);
@@ -235,16 +220,6 @@ bool replace_text(std::size_t characters_to_delete, const std::wstring& replacem
     return sent == inputs.size();
 }
 
-std::size_t editing_length(const std::wstring& text) noexcept {
-    std::size_t length{};
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        if (text[index] == L'\r' && index + 1 < text.size() && text[index + 1] == L'\n')
-            ++index;
-        ++length;
-    }
-    return length;
-}
-
 void switch_layout(HKL layout) noexcept {
     const HWND foreground = GetForegroundWindow();
     if (foreground)
@@ -263,7 +238,7 @@ struct Engine::Impl {
     HWINEVENTHOOK foreground_hook{};
     HWINEVENTHOOK focus_hook{};
     std::vector<TypedKey> word;
-    HWND word_owner{};
+    InputTarget word_owner{};
     HWND last_foreground{};
     bool enabled{true};
     HKL first_layout{};
@@ -274,6 +249,7 @@ struct Engine::Impl {
     ULONGLONG last_control_tap{};
 
     bool undo_available{};
+    InputTarget undo_owner{};
     std::wstring screen_text;
     std::wstring alternate_text;
     HKL screen_layout{};
@@ -283,20 +259,20 @@ struct Engine::Impl {
 
     HKL target_layout(HKL current) const noexcept {
         if (first_layout && second_layout) {
-            if (current == first_layout) return second_layout;
-            if (current == second_layout) return first_layout;
+            return paired_target_layout(current, first_layout, second_layout);
         }
         return first_other_layout(current);
     }
 
     void clear_word() noexcept {
         word.clear();
-        word_owner = nullptr;
+        word_owner = {};
     }
 
     void clear_all() noexcept {
         clear_word();
         undo_available = false;
+        undo_owner = {};
         screen_text.clear();
         alternate_text.clear();
     }
@@ -313,14 +289,14 @@ struct Engine::Impl {
 
         if (control_down) other_during_control = true;
         last_control_tap = 0;
+        undo_available = false;
 
         if (vk == VK_BACK) {
-            undo_available = false;
             if (shortcut_modifier_down()) {
                 clear_word();
             } else if (!word.empty()) {
                 word.pop_back();
-                if (word.empty()) word_owner = nullptr;
+                if (word.empty()) word_owner = {};
             }
             return;
         }
@@ -336,14 +312,17 @@ struct Engine::Impl {
                 clear_all();
                 return;
             }
-            const HWND foreground = GetForegroundWindow();
-            if (word_owner && foreground != word_owner) clear_word();
-            if (word.empty()) word_owner = foreground;
+            InputTarget current;
+            if (!capture_input_target(current)) {
+                clear_all();
+                return;
+            }
+            if (word_owner.foreground && !same_input_target(word_owner, current)) clear_word();
+            if (word.empty()) word_owner = current;
 
             const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             const bool caps = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
             word.push_back(TypedKey{vk, scan, shift, caps});
-            undo_available = false;
         } else if (invalidates_buffer(vk)) {
             clear_all();
         }
@@ -403,7 +382,10 @@ struct Engine::Impl {
         // traffic must not invalidate a word the user is currently typing elsewhere.
         if (event == EVENT_OBJECT_FOCUS && window) {
             const HWND root = GetAncestor(window, GA_ROOT);
-            if (root && root == GetForegroundWindow()) instance->clear_all();
+            if (root && root == GetForegroundWindow() &&
+                ((instance->word_owner.foreground && !still_focused(instance->word_owner)) ||
+                 (instance->undo_available && !still_focused(instance->undo_owner))))
+                instance->clear_all();
         }
     }
 
@@ -440,7 +422,8 @@ struct Engine::Impl {
         return true;
     }
 
-    bool convert_selection(bool permit_undo) noexcept {
+    bool convert_selection(bool permit_undo, const InputTarget& input) noexcept {
+        if (!still_focused(input)) return false;
         const HKL source = current_layout();
         const HKL target = target_layout(source);
         if (!source || !target) return false;
@@ -450,22 +433,25 @@ struct Engine::Impl {
             log_event(L"selection failed: snapshot");
             return false;
         }
+        if (clipboard.sequence() != GetClipboardSequenceNumber()) return false;
         std::wstring selected;
-        if (!copy_current_selection(selected)) {
+        DWORD copied_sequence{};
+        if (!copy_current_selection(input, clipboard.sequence(), selected, copied_sequence)) {
             log_event(L"selection failed: copy");
-            clipboard.restore();
+            clipboard.restore_if_unchanged(copied_sequence);
             return false;
         }
         std::wstring converted = convert_text(selected, source, target);
         if (converted == selected) {
             log_event(L"selection failed: mapping no-op");
-            clipboard.restore();
+            clipboard.restore_if_unchanged(copied_sequence);
             return false;
         }
-        if (!clipboard.restore()) {
+        if (!still_focused(input) || !clipboard.restore_if_unchanged(copied_sequence)) {
             log_event(L"selection failed: restore");
             return false;
         }
+        if (!still_focused(input)) return false;
         if (!replace_text(0, converted)) {
             log_event(L"selection failed: inject");
             return false;
@@ -478,19 +464,25 @@ struct Engine::Impl {
             screen_layout = target;
             alternate_layout = source;
             undo_available = true;
+            undo_owner = input;
         }
         return true;
     }
 
     void convert_or_undo() noexcept {
         if (!enabled) return;
-        if (is_protected_foreground()) {
-            log_event(L"trigger blocked: protected field");
+        InputTarget input;
+        if (inspect_input_target(input) != InputSafety::Editable) {
+            log_event(L"trigger blocked: protected or unknown field");
             clear_all();
             return;
         }
 
         if (undo_available) {
+            if (!same_input_target(input, undo_owner)) {
+                clear_all();
+                return;
+            }
             if (replace_text(editing_length(screen_text), alternate_text)) {
                 switch_layout(alternate_layout);
                 std::swap(screen_text, alternate_text);
@@ -499,9 +491,9 @@ struct Engine::Impl {
             return;
         }
 
-        if (word.empty() || !word_owner || word_owner != GetForegroundWindow()) {
+        if (word.empty() || !same_input_target(word_owner, input)) {
             clear_word();
-            convert_selection(true);
+            convert_selection(true, input);
             return;
         }
 
@@ -530,6 +522,7 @@ struct Engine::Impl {
         converted += suffix;
         if (original == converted) return;
 
+        if (!still_focused(input)) return;
         if (!replace_text(word.size(), converted)) return;
         switch_layout(target);
 
@@ -538,19 +531,22 @@ struct Engine::Impl {
         screen_layout = target;
         alternate_layout = source;
         undo_available = true;
+        undo_owner = input;
         clear_word();
     }
 
     void convert_line() noexcept {
-        if (!enabled || is_protected_foreground()) return;
+        if (!enabled) return;
         clear_all();
         if (last_foreground && IsWindow(last_foreground)) {
             SetForegroundWindow(last_foreground);
             Sleep(80);
         }
-        if (!send_line_selection()) return;
+        InputTarget input;
+        if (inspect_input_target(input) != InputSafety::Editable) return;
+        if (!send_line_prefix_selection()) return;
         Sleep(90);
-        convert_selection(true);
+        if (still_focused(input)) convert_selection(true, input);
     }
 
     ~Impl() {

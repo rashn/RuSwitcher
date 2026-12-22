@@ -21,24 +21,29 @@ pwsh scripts/check_windows_binary_size.ps1 build/native/Release/RuSwitcher.exe
 ```
 
 The native target must not replace the installed beta until it passes word, selection, whole-line,
-clipboard restoration, caret/mouse invalidation, multiline and protected-field scenarios.
+clipboard restoration, caret/mouse invalidation, multiline and protected-field scenarios on both
+architectures and the target applications. A successful build alone is not release acceptance.
 
 ## Migration status
 
-Verified locally on Windows ARM64 with real input events:
+Verified locally on Windows ARM64 with real input events (22 December 2026):
 
 - standalone ARM64 and x64 release builds;
 - double-Ctrl conversion of the buffered last word (`ghbdtn` to `привет`);
 - repeated-trigger undo (`привет` back to `ghbdtn`);
+- Backspace in a buffered word (`ghbdt` → Backspace → `tn` → `привет`);
 - standard password fields are detected and left unchanged;
-- Backspace is mirrored in the typed-word buffer;
-- caret movement, mouse clicks, shortcuts and focus/window changes invalidate stale text;
-- universal selected-text conversion, including multiline CRLF text;
-- exact clipboard restoration, including custom binary formats;
-- whole-current-line conversion independent of the foreground application;
-- native tray UI with pause/resume, layout pair selection and launch-at-sign-in;
-- embedded icon and Windows version metadata;
-- the executable imports Windows system DLLs only.
+- selected-text conversion and repeated-trigger undo in Notepad;
+- protected Win32 Edit field remains unchanged, and moving between protected and normal fields
+  does not apply stale undo to the wrong field;
+- clipboard restoration is now sequence-guarded and refuses an incomplete format snapshot;
+- the line command now selects only the prefix up to the caret (interactive validation pending);
+- embedded icon and Windows version metadata.
 
 The native beta remains intentionally small, has no third-party runtime dependencies and is built
 for ARM64 and x64. Run `scripts/check_windows_binary_size.ps1` for every release build.
+
+Still to validate before replacing the beta: custom and concurrent clipboard formats, line-prefix
+behavior in several editors, multiline/emoji and dead-key composition, third-layout behavior,
+RDP and x64 interactive input, and automation parity with the macOS stable release. The CTest
+core checks are not a substitute for these interactive scenarios.

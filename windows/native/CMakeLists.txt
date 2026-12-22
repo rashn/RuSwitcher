@@ -20,6 +20,7 @@ configure_file(src/resources.rc.in generated/resources.rc @ONLY)
 add_executable(RuSwitcherNative WIN32
     src/main.cpp
     src/engine.cpp
+    src/conversion_core.cpp
     src/clipboard.cpp
     src/diagnostics.cpp
     src/input_safety.cpp
@@ -41,3 +42,14 @@ set_target_properties(RuSwitcherNative PROPERTIES
     OUTPUT_NAME RuSwitcher
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(RuSwitcherCoreTests tests/conversion_core_tests.cpp src/conversion_core.cpp)
+    target_compile_features(RuSwitcherCoreTests PRIVATE cxx_std_20)
+    target_compile_definitions(RuSwitcherCoreTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME conversion_core COMMAND RuSwitcherCoreTests)
+    add_executable(RuSwitcherSafetyHarness WIN32 tests/manual_safety_harness.cpp)
+    target_compile_features(RuSwitcherSafetyHarness PRIVATE cxx_std_20)
+    target_compile_definitions(RuSwitcherSafetyHarness PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
