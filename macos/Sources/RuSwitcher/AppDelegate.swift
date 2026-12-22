@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var deafCooldown: TimeInterval = 60
     private var sessionOnConsole = true
     private var tapObserversInstalled = false
+    private var permissionLossCheck = false
     private var caretIndicator: CaretIndicator?   // issue #10: флаг у каретки (бета, по умолчанию OFF)
     private var startedAsLoginItem = false
     private let secureNotice = SecureInputNotice()  // issue #27: подсказка о защ. вводе без кражи фокуса
@@ -566,6 +567,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         monitoringActive = true
+        // Сессия может стартовать не на экране (перезапуск при быстром переключении пользователей).
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+            sessionOnConsole = (session[kCGSessionOnConsoleKey as String] as? Bool) ?? true
+        }
         if !tapObserversInstalled {   // startMonitoring бывает повторно (разрешения вернули на ходу)
             tapObserversInstalled = true
             let nc = NSWorkspace.shared.notificationCenter
@@ -1480,17 +1485,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduleTapChecks(afterWake: true)
     }
 
-    /// Разрешения сняли на ходу (#62: человек убрал RuSwitcher из списка). Пересоздавать tap
-    /// тихо бессмысленно, а запрос системы всплыл бы посреди набора: останавливаемся и
-    /// объясняем штатным путём; когда доступ вернут, мониторинг поднимется заново.
-    private func stopIfPermissionsLost() -> Bool {
-        guard !Self.permissionsGranted else { return false }
-        rslog("Permissions lost while running — stopping tap")
-        tapChecks?.cancel()
-        keyboardMonitor.stop()
-        monitoringActive = false
-        runPermissionWizard()
-        return true
+    /// Разрешения на ходу прочитались как снятые (#62: человек убрал RuSwitcher из списка).
+    /// Одно чтение ненадёжно: после входа и сна проверка оживает не сразу. Перечитываем через
+    /// 3 с; вернулись — просто восстанавливаем tap. Нет — ждём паузы в наборе (до минуты):
+    /// системный запрос и наше окно не должны всплыть посреди слова, где Enter нажал бы кнопку.
+    /// Потом останавливаем tap и объясняем штатным путём; доступ вернут — мониторинг поднимется.
+    private func handlePermissionsMaybeLost() {
+        guard !permissionLossCheck else { return }
+        permissionLossCheck = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self else { return }
+            defer { self.permissionLossCheck = false }
+            guard self.monitoringActive else { return }
+            if Self.permissionsGranted {
+                if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
+                return
+            }
+            for _ in 0..<60 {
+                if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) >= 3 { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard self.monitoringActive else { return }
+            if Self.permissionsGranted {
+                if self.keyboardMonitor.recoverTapIfNeeded().needsRecovery { self.scheduleTapChecks() }
+                return
+            }
+            rslog("Permissions lost while running — stopping tap")
+            self.tapChecks?.cancel()
+            self.keyboardMonitor.stop()
+            self.monitoringActive = false
+            self.runPermissionWizard()
+        }
     }
 
     /// Восстановление tap с проверкой разрешений: без них только останавливаемся.
@@ -1498,7 +1524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func recoverTap(force: Bool = false) -> KeyboardMonitor.TapHealth {
         let state = keyboardMonitor.checkTapHealth()
         guard state.needsRecovery || (force && state == .enabled) else { return state }
-        if stopIfPermissionsLost() { return .suspended }
+        if !Self.permissionsGranted { handlePermissionsMaybeLost(); return .suspended }
         return keyboardMonitor.recoverTapIfNeeded(force: force)
     }
 
