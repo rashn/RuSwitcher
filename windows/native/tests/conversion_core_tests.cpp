@@ -1,26 +1,100 @@
 #include "../src/conversion_core.h"
-
-#include <cstdint>
+#include "../src/text_rules.h"
 #include <iostream>
-
-int main() {
-    const auto english = reinterpret_cast<HKL>(std::uintptr_t{1});
-    const auto russian = reinterpret_cast<HKL>(std::uintptr_t{2});
-    const auto third = reinterpret_cast<HKL>(std::uintptr_t{3});
-    using ruswitcher::paired_target_layout;
-    using ruswitcher::editing_length;
-    using ruswitcher::is_trailing_punctuation;
-
-    if (paired_target_layout(english, english, russian) != russian ||
-        paired_target_layout(russian, english, russian) != english ||
-        paired_target_layout(third, english, russian) != nullptr ||
-        paired_target_layout(english, english, english) != nullptr ||
-        paired_target_layout(nullptr, english, russian) != nullptr ||
-        editing_length(L"hello") != 5 || editing_length(L"a\r\nb") != 3 ||
-        editing_length(L"a\nb") != 3 || editing_length(L"") != 0 ||
-        !is_trailing_punctuation(L'.') || is_trailing_punctuation(L'a')) {
-        std::cerr << "conversion core invariant failed\n";
-        return 1;
+#include <objbase.h>
+using namespace ruswitcher;
+static int failed{},ran{};
+void check(bool ok,const char* name) {
+    ++ran;
+    if (!ok) {std::cerr<<"FAIL "<<name<<"\n"; ++failed;}
+}
+HKL layout(WORD language) {
+    HKL layouts[100]{};
+    int n=GetKeyboardLayoutList(100,layouts);
+    for (int i=0;i<n;++i)
+        if (LOWORD(reinterpret_cast<ULONG_PTR>(layouts[i]))==language) return layouts[i];
+    return nullptr;
+}
+int main(int argc,char** argv) {
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    const auto a=reinterpret_cast<HKL>(0x409);
+    const auto b=reinterpret_cast<HKL>(0x419);
+    const auto c=reinterpret_cast<HKL>(0x408);
+    check(paired_target_layout(a,a,b)==b && paired_target_layout(b,a,b)==a,"pair");
+    check(!paired_target_layout(c,a,b) && !paired_target_layout(a,a,a) &&
+          !paired_target_layout(nullptr,a,b),"invalid pair");
+    check(editing_length(L"😀\r\nx")==3 && editing_length(L"")==0 && editing_length(L"x\ny")==3,"unicode length");
+    check(line_span(L"one\r\ntwo suffix",8).start==5 && line_span(L"one\r\ntwo suffix",8).end==8,"line");
+    check(word_span(L"hi ghbdtn ",10,true).start==3 && word_span(L"hi ghbdtn ",10,true).end==9,"space");
+    check(!word_span(L"",0,true).end && !word_span(L"bad",8,false).end,"invalid caret");
+    unsigned step{};
+    check(cycle_case(L"привет",false,step)==L"ПРИВЕТ" && cycle_case(L"ПРИВЕТ",false,step)==L"привет" &&
+          cycle_case(L"привет",false,step)==L"Привет","typed case cycle");
+    check(cycle_case(L"привет",true,step)==L"ПРИВЕТ" && cycle_case(L"ПРИВЕТ",true,step)==L"Привет" &&
+          cycle_case(L"Привет",true,step)==L"привет","selected case cycle");
+    check(cycle_case(L"Т.Е. ПРИВЕТ! МИР",true,step)==L"Т.е. Привет! Мир","sentence case");
+    check(cycle_case(L"Я",true,step)==L"я" && cycle_case(L"42",false,step)==L"42","case skips duplicates");
+    check(listed(L"one,два;три",L"ДВА") && !listed(L"one two",L"on"),"lists");
+    Composer composer;
+    composer.append({L"ε"}); composer.append({L"΄",true}); composer.append({L"ι"});
+    composer.append({L"ναι"});
+    check(composer.finish()==L"είναι","tonos and multiple units");
+    Composer last;
+    last.append({L"λόγος"}); last.append({L"΄",true});
+    check(last.finish()==L"λόγος΄","pending accent");
+    Composer combo;
+    combo.append({L"΅",true}); combo.append({L"ι"});
+    check(combo.finish()==L"ΐ","combined accents");
+    HKL en=layout(0x409), ru=layout(0x419), el=layout(0x408);
+    if (argc>1 && std::string(argv[1])=="greek") {
+        const bool temporary=!el && argc>2;
+        if (temporary) el=LoadKeyboardLayoutW(L"00000408",0);
+        if (!el || !en) return 77;
+        Mapping map(en,el);
+        check(map.flip(L"e;inai")==L"είναι","real tonos");
+        check(map.flip(L"l;ogow")==L"λόγος","real sigma");
+        if (temporary) UnloadKeyboardLayout(el);
+    } else if (argc>1) {
+        if (!en || !ru) return 77;
+        Mapping f(en,ru), r(ru,en);
+        auto valid=[&](HKL h,const Text& w) {
+            return listed(h==en ? L"hello world don't iphone kubectl" :
+                          L"привет мир меня что-то когда телефон стоит кажется",w);
+        };
+        check(f.flip(L"ghbdtn!")==L"привет!" && r.flip(L"привет!")==L"ghbdtn!","word");
+        check(f.flip(L"dsktnftn")==L"вылетает","backspace result");
+        check(f.flip(L"Rf;tncz")==L"Кажется","OEM");
+        check(f.manual(L"ltk.!",[](HKL,const Text& w){return w==L"делю";})==L"делю!" &&
+              f.manual(L"ghbdtn.",valid)==L"привет.","letter or sentence end");
+        for (auto [input,want] : {std::pair{L"E vtyz",L"У меня"}, {L"iPhone стоит",L"iPhone стоит"},
+            {L"B12 C++",L"B12 C++"}, {L"xnj-nj",L"что-то"}, {L"вщтэе",L"don't"},
+            {L"ghbdtn,\r\n😀\tvbh",L"привет,\r\n😀\tмир"}, {L"ghbdtn руддщ",L"привет hello"}})
+            check(f.selection(input,Mode::Smart,valid).text==want,"smart");
+        check(f.selection(L"ghbdtn руддщ",Mode::Direction,valid).text==L"привет руддщ","direction");
+        check(f.selection(L"ghbdtn руддщ",Mode::ByText,valid).text==L"привет hello","by text");
+        Options opts;
+        check(!f.automatic(L"ghbdtn",opts,valid).layout,"default off");
+        opts.automatic=opts.two_caps=opts.typos=opts.expansions=true;
+        opts.abbreviations=L"one=first\r\nсув=С уважением";
+        for (auto w:{L"vs",L"jq",L"kubectl",L"https://ghbdtn",L"fooBar",L"IDs",L"B12",L"a",L"hello"})
+            check(!f.automatic(w,opts,valid).layout,"preserve");
+        check(!r.automatic(L"аххахах",opts,valid).layout,"laugh");
+        check(f.automatic(L"RJulf",opts,valid).text==L"Когда","caps");
+        check(r.automatic(L"1ю8",opts,valid).text==L"1.8","decimal");
+        check(r.automatic(L"сув",opts,valid).text==L"С уважением","expansion");
+        check(r.automatic(L"тедефон",opts,valid).text==L"телефон","unique typo");
+        check(r.typo(L"тедефон",[](HKL,const Text& w){return w==L"телефон" || w==L"тежефон";}).empty(),"ambiguous");
+        check(!f.automatic(L"ghbdtn",opts,[](HKL,const Text&){return true;}).layout,"blind");
+        check(f.automatic(L"ghbdtn",opts,system_word).text==L"привет","system dictionary");
+        opts.deny=L"ghbdtn"; opts.always=L"привет";
+        check(!f.automatic(L"ghbdtn",opts,valid).layout,"deny wins");
+        opts.deny.clear();
+        check(f.automatic(L"ghbdtn",opts,valid).text==L"привет","always");
+        opts.deny=L"сув";
+        check(!r.automatic(L"сув",opts,valid).layout,"deny before expansion");
     }
-    return 0;
+    std::cout<<ran<<" checks; failures: "<<failed<<"\n";
+    release_dictionaries();
+    CoUninitialize();
+    return failed?1:0;
 }

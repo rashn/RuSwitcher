@@ -1,0 +1,45 @@
+#pragma once
+#include "input_safety.h"
+#include "text_rules.h"
+namespace ruswitcher {
+inline bool control(DWORD key) {
+    return key==VK_CONTROL || key==VK_LCONTROL || key==VK_RCONTROL;
+}
+class DoubleTap {
+    DWORD pressed{},lastTap{},lastKey{},started{};
+    bool chord{};
+    InputTarget tapped{};
+public:
+    void reset() { *this={}; }
+    void press(DWORD vk,DWORD time,bool modified) {
+        if (pressed==vk) return;
+        chord=pressed || modified;
+        pressed=vk;
+        started=time;
+    }
+    bool release(DWORD vk,DWORD time,const InputTarget& t) {
+        if (pressed!=vk) return false;
+        pressed=0;
+        if (chord || time-started>500 || !t.focused) { reset(); return false; }
+        if (lastKey==vk && time-lastTap<=400 && same_input_target(t,tapped)) {
+            reset();
+            return true;
+        }
+        tapped=t;
+        lastKey=vk;
+        lastTap=time;
+        return false;
+    }
+};
+enum class KeyEffect { Reset, Word, Space };
+inline KeyEffect key_effect(DWORD vk,bool can_type,bool continuing,const Options& opt) {
+    if (!can_type) return KeyEffect::Reset;
+    if (continuing && vk==VK_SPACE && (opt.automatic || opt.typos || opt.two_caps || opt.expansions))
+        return KeyEffect::Space;
+    if ((vk==VK_BACK && continuing) || (vk>='A' && vk<='Z') || (vk>='0' && vk<='9') ||
+        (vk>=VK_NUMPAD0 && vk<=VK_NUMPAD9) || vk==VK_DECIMAL || vk==VK_OEM_102 ||
+        (vk>=VK_OEM_1 && vk<=VK_OEM_3) || (vk>=VK_OEM_4 && vk<=VK_OEM_8))
+        return KeyEffect::Word;
+    return KeyEffect::Reset;
+}
+}

@@ -1,49 +1,62 @@
-# Compact native Windows target
+# RuSwitcher · нативная бета для Windows
 
-This is the final-product target. The current C# application is the behavioural beta/oracle while
-features are migrated and verified against the same end-to-end scenario matrix.
+Автономный EXE для ARM64 и x64, C++20/Win32, только системные DLL.
+Для запуска не нужны Visual Studio, .NET или сторонние библиотеки.
+Лимит выпуска — 5 МиБ. Старая реализация на C# остаётся отдельным ориентиром.
 
-Hard constraints:
+## Как проверить
 
-- fully standalone `RuSwitcher.exe`; no .NET, Electron or bundled runtime;
-- x64 and ARM64;
-- release executable budget: **5 MiB maximum**, preferred 1–2 MiB;
-- Windows system DLLs only (`user32`, `ole32`, `uiautomationcore`, etc.);
-- application names never control conversion behaviour;
-- protected/password fields are capability-detected before copy, deletion or injection.
+1. Завершите предыдущую версию через значок в трее → «Выйти». Запустите один
+   RuSwitcher.exe нужной архитектуры. Повторный запуск открывает настройки
+   существующего экземпляра. Пока настройки открыты, обработка клавиш приостановлена.
+2. Выберите первую и вторую раскладки в трее (обычно EN и RU). Третья не подменяет пару.
+   В обычном поле Блокнота на EN наберите `ghbdtn`. Дважды коротко нажмите
+   один и тот же Ctrl с интервалом до 400 мс: ожидается «привет». Повторите сразу
+   для отмены. Новый ввод, клик, смена фокуса или минута ожидания сбрасывают отмену.
+3. Выделите две строки `ghbdtn` и `vbh` и повторите команду. Умный режим EN/RU
+   сверяет слова и оставляет неопределённые без изменений. Для буквального перевода
+   выберите «По текущей раскладке» или «По тексту · в обе стороны».
+4. В трее доступны смена регистра и исправление строки до курсора. Для дополнительных
+   клавиш включите Ctrl+Shift в настройках: F6 — исключение, F7 — регистр, F8 — строка,
+   F9 — переключение пары, F10/F11 — первая/вторая раскладка.
+5. Автоматика по пробелу отключена по умолчанию. Отдельно включаются смена раскладки,
+   две заглавные, числа и опечатки, сокращения (одна строка на пару, например
+   `сув=С уважением`). Enter и Tab не запускают замену. При отмене автоисправления
+   можно предложить исключить слово через меню трея на 30 секунд (отдельный флажок).
+   Списки «никогда» и приложений имеют приоритет над автоматической сменой раскладки.
+   «Всегда» проверяет целевое слово. Память выбранной через RuSwitcher раскладки по
+   приложениям действует до завершения процесса.
 
-Build on a Visual Studio Windows runner:
+## Границы и приватность
+
+- Нет перехвата через Ctrl+C/V, сохранения буфера обмена или журнала нажатых букв.
+  Для определения границ в обычном Edit/RichEdit при обработке команды читается
+  снимок текста поля (до 131072 единиц UTF-16), проверяются фокус, выделение,
+  вместимость и итог замены. Лимит одной операции — 16384 единицы UTF-16.
+  Не предназначено для сохранения разнородного форматирования внутри диапазона.
+- Для других полей нужен доступный UI Automation TextPattern. Используется
+  выделение диапазона и ввод Unicode. Многострочные диапазоны и табуляция
+  этим путём не заменяются. Доставка событий не доказывает принятие их приложением.
+  Если доступ или состояние поля определить нельзя, операция пропускается.
+  Защищённые и известные read-only поля исключаются.
+- Настройки и явные списки хранятся в HKCU\Software\RuSwitcher. Диагностика
+  выключена; RUSWITCHER_TRACE=1 включает только метки этапов в
+  %LOCALAPPDATA%\RuSwitcher\native.log. Словари Windows различаются между системами;
+  есть небольшой встроенный список. Полного словарного паритета с macOS пока нет.
+
+## Сборка и тестирование
+
+Из корня репозитория в PowerShell с установленными MSVC, SDK и CMake 3.24+:
 
 ```powershell
-cmake -S windows/native -B build/native -A x64
-cmake --build build/native --config Release
-pwsh scripts/check_windows_binary_size.ps1 build/native/Release/RuSwitcher.exe
+$arch = 'ARM64' # или x64
+cmake -S windows/native -B build/rc-$arch -A $arch "-DRUSWITCHER_VERSION=0.10.0-beta.2-local" "-DRUSWITCHER_VERSION_NUMERIC=0.10.0.2"
+cmake --build build/rc-$arch --config Release
+ctest --test-dir build/rc-$arch -C Release --output-on-failure
+./scripts/check_windows_binary_size.ps1 build/rc-$arch/Release/RuSwitcher.exe
 ```
 
-The native target must not replace the installed beta until it passes word, selection, whole-line,
-clipboard restoration, caret/mouse invalidation, multiline and protected-field scenarios on both
-architectures and the target applications. A successful build alone is not release acceptance.
-
-## Migration status
-
-Verified locally on Windows ARM64 with real input events (22 December 2026):
-
-- standalone ARM64 and x64 release builds;
-- double-Ctrl conversion of the buffered last word (`ghbdtn` to `привет`);
-- repeated-trigger undo (`привет` back to `ghbdtn`);
-- Backspace in a buffered word (`ghbdt` → Backspace → `tn` → `привет`);
-- standard password fields are detected and left unchanged;
-- selected-text conversion and repeated-trigger undo in Notepad;
-- protected Win32 Edit field remains unchanged, and moving between protected and normal fields
-  does not apply stale undo to the wrong field;
-- clipboard restoration is now sequence-guarded and refuses an incomplete format snapshot;
-- the line command now selects only the prefix up to the caret (interactive validation pending);
-- embedded icon and Windows version metadata.
-
-The native beta remains intentionally small, has no third-party runtime dependencies and is built
-for ARM64 and x64. Run `scripts/check_windows_binary_size.ps1` for every release build.
-
-Still to validate before replacing the beta: custom and concurrent clipboard formats, line-prefix
-behavior in several editors, multiline/emoji and dead-key composition, third-layout behavior,
-RDP and x64 interactive input, and automation parity with the macOS stable release. The CTest
-core checks are not a substitute for these interactive scenarios.
+Тесты пар пропускаются при отсутствии соответствующих раскладок. Для отдельной
+проверки с временной загрузкой греческой раскладки можно вручную запустить
+`build/rc-$arch/Release/RuSwitcherCoreTests.exe greek temporary`.
+[Матрица локальной проверки](ACCEPTANCE.md) отделяет стенд от интерактивного прогона.

@@ -1,4 +1,38 @@
 #include <windows.h>
+#pragma code_page(65001)
+
+110 DIALOGEX 0,0,323,394
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "RuSwitcher  ·  @RUSWITCHER_VERSION@"
+FONT 9,"Segoe UI"
+BEGIN
+    LTEXT           "Исправить слово или выделение / отменить", -1,12,13,181,13
+    COMBOBOX        1001,196,10,115,68,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Режим выделения и строки", -1,12,35,142,13
+    COMBOBOX        1002,155,32,156,72,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "После пробела", -1,12,55,299,71
+    AUTOCHECKBOX    "Исправлять раскладку",1003,21,70,133,12
+    AUTOCHECKBOX    "ДВе заглавные",1004,168,70,130,12
+    AUTOCHECKBOX    "Числа и опечатки",1005,21,88,133,12
+    AUTOCHECKBOX    "Раскрывать сокращения",1006,168,88,134,12
+    LTEXT           "Enter и Tab всегда передаются приложению без исправлений.",-1,21,106,280,12
+    AUTOCHECKBOX    "Помнить выбранную раскладку для приложения до выхода",1007,12,134,300,12
+    AUTOCHECKBOX    "Дополнительные сочетания Ctrl + Shift",1008,12,151,296,12
+    LTEXT           "F7 — регистр     F8 — строка до курсора     F9 — смена раскладки", -1,22,166,290,11
+    LTEXT           "F10 / F11 — первая / вторая     F6 — добавить слово в исключения", -1,22,178,290,11
+    LTEXT           "Никогда не исправлять  ·  слова через пробел",-1,12,195,299,11
+    EDITTEXT        1010,12,207,299,15,ES_AUTOHSCROLL
+    LTEXT           "Всегда переводить в эти слова  ·  через пробел",-1,12,228,299,11
+    EDITTEXT        1011,12,240,299,15,ES_AUTOHSCROLL
+    LTEXT           "Отключить автоматику в приложениях  ·  имена файлов .exe",-1,12,261,299,11
+    EDITTEXT        1012,12,273,299,15,ES_AUTOHSCROLL
+    LTEXT           "Сокращения  ·  каждое с новой строки, например сув=С уважением",-1,12,294,299,11
+    EDITTEXT        1013,12,306,299,34,ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    AUTOCHECKBOX    "После отмены автоисправления предложить исключение в трее",1014,12,348,300,12
+    DEFPUSHBUTTON   "Сохранить",IDOK,176,368,65,17
+    PUSHBUTTON      "Отмена",IDCANCEL,246,368,65,17
+END
 
 1 ICON "@RUSWITCHER_ICON_PATH@"
 

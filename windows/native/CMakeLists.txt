@@ -21,7 +21,8 @@ add_executable(RuSwitcherNative WIN32
     src/main.cpp
     src/engine.cpp
     src/conversion_core.cpp
-    src/clipboard.cpp
+    src/editor.cpp
+    src/text_rules.cpp
     src/diagnostics.cpp
     src/input_safety.cpp
     src/settings.cpp
@@ -31,7 +32,7 @@ add_executable(RuSwitcherNative WIN32
 
 target_compile_features(RuSwitcherNative PRIVATE cxx_std_20)
 target_compile_definitions(RuSwitcherNative PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(RuSwitcherNative PRIVATE user32 shell32 advapi32 ole32 urlmon uiautomationcore)
+target_link_libraries(RuSwitcherNative PRIVATE user32 shell32 advapi32 ole32 oleaut32 normaliz uiautomationcore)
 
 if(MSVC)
     target_compile_options(RuSwitcherNative PRIVATE /O1 /Os /GL /Gy /Gw /utf-8 /permissive- /W4)
@@ -45,10 +46,26 @@ set_target_properties(RuSwitcherNative PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(RuSwitcherCoreTests tests/conversion_core_tests.cpp src/conversion_core.cpp)
+    add_executable(RuSwitcherCoreTests tests/conversion_core_tests.cpp src/conversion_core.cpp src/text_rules.cpp)
+    target_link_libraries(RuSwitcherCoreTests PRIVATE normaliz ole32)
+    if(MSVC)
+        target_compile_options(RuSwitcherCoreTests PRIVATE /utf-8)
+    endif()
     target_compile_features(RuSwitcherCoreTests PRIVATE cxx_std_20)
     target_compile_definitions(RuSwitcherCoreTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     add_test(NAME conversion_core COMMAND RuSwitcherCoreTests)
+    add_test(NAME english_russian COMMAND RuSwitcherCoreTests pair)
+    add_test(NAME english_greek COMMAND RuSwitcherCoreTests greek)
+    set_tests_properties(english_russian english_greek PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(RuSwitcherEditorTests tests/editor_tests.cpp src/editor.cpp src/input_safety.cpp
+                   src/conversion_core.cpp src/text_rules.cpp src/diagnostics.cpp)
+    target_compile_features(RuSwitcherEditorTests PRIVATE cxx_std_20)
+    target_compile_definitions(RuSwitcherEditorTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(RuSwitcherEditorTests PRIVATE user32 ole32 oleaut32 normaliz uiautomationcore)
+    if(MSVC)
+        target_compile_options(RuSwitcherEditorTests PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME native_editors COMMAND RuSwitcherEditorTests)
     add_executable(RuSwitcherSafetyHarness WIN32 tests/manual_safety_harness.cpp)
     target_compile_features(RuSwitcherSafetyHarness PRIVATE cxx_std_20)
     target_compile_definitions(RuSwitcherSafetyHarness PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

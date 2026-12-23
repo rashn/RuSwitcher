@@ -5,6 +5,8 @@
 namespace ruswitcher {
 
 void log_event(const wchar_t* message) noexcept {
+    wchar_t trace[2]{};
+    if (GetEnvironmentVariableW(L"RUSWITCHER_TRACE", trace, 2)!=1 || *trace!=L'1') return;
     wchar_t directory[MAX_PATH]{};
     const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", directory, MAX_PATH);
     if (!length || length >= MAX_PATH - 32) return;

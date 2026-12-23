@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include "text_rules.h"
 
 #include <string>
 #include <vector>
@@ -15,6 +16,9 @@ struct LayoutChoice {
 class Settings {
 public:
     Settings() noexcept;
+    Options options;
+    void save_options() const noexcept;
+    bool exclude_word(View word);
 
     bool enabled() const noexcept { return enabled_; }
     void set_enabled(bool value) noexcept;

@@ -66,6 +66,33 @@ Settings::Settings() noexcept {
     ULONG_PTR saved_first{};
     ULONG_PTR saved_second{};
     if (key) {
+        auto number=[&](const wchar_t* name,DWORD fallback=0) {
+            DWORD value{},bytes=sizeof(value);
+            return RegGetValueW(key,nullptr,name,RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS
+                   ? value : fallback;
+        };
+        auto string=[&](const wchar_t* name) {
+            wchar_t value[4096]{};
+            DWORD bytes=sizeof(value);
+            if (RegGetValueW(key,nullptr,name,RRF_RT_REG_SZ,nullptr,value,&bytes)!=ERROR_SUCCESS)
+                return Text{};
+            return Text(value);
+        };
+        options.automatic=number(L"AutoSpace")!=0;
+        options.two_caps=number(L"TwoCaps")!=0;
+        options.typos=number(L"Typos")!=0;
+        options.remember=number(L"RememberLayout")!=0;
+        options.hotkeys=number(L"ExtraHotkeys")!=0;
+        options.expansions=number(L"Expansions")!=0;
+        options.suggest=number(L"SuggestExclusion")!=0;
+        const auto mode=number(L"SelectionMode");
+        if (mode<=2) options.mode=static_cast<Mode>(mode);
+        const auto trigger=number(L"Trigger");
+        if (trigger==VK_LCONTROL || trigger==VK_RCONTROL) options.trigger=trigger;
+        options.deny=string(L"Never");
+        options.always=string(L"Always");
+        options.apps=string(L"ExcludedApps");
+        options.abbreviations=string(L"Abbreviations");
         DWORD enabled_value = 1;
         DWORD type{};
         DWORD size = sizeof(enabled_value);
@@ -88,6 +115,7 @@ Settings::Settings() noexcept {
             }
     }
     if (!first_layout_ && !layouts_.empty()) first_layout_ = layouts_[0].handle;
+    if (second_layout_==first_layout_) second_layout_=nullptr;
     if (!second_layout_) {
         for (const auto& layout : layouts_)
             if (layout.handle != first_layout_ &&
@@ -102,6 +130,41 @@ Settings::Settings() noexcept {
                 second_layout_ = layout.handle;
                 break;
             }
+}
+
+void Settings::save_options() const noexcept {
+    HKEY key=open_settings(KEY_SET_VALUE);
+    if (!key) return;
+    auto number=[&](const wchar_t* name,DWORD value) {
+        RegSetValueExW(key,name,0,REG_DWORD,reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    };
+    auto string=[&](const wchar_t* name,const Text& value) {
+        RegSetValueExW(key,name,0,REG_SZ,reinterpret_cast<const BYTE*>(value.c_str()),
+                       static_cast<DWORD>((value.size()+1)*sizeof(wchar_t)));
+    };
+    number(L"AutoSpace",options.automatic);
+    number(L"TwoCaps",options.two_caps);
+    number(L"Typos",options.typos);
+    number(L"RememberLayout",options.remember);
+    number(L"ExtraHotkeys",options.hotkeys);
+    number(L"Expansions",options.expansions);
+    number(L"SuggestExclusion",options.suggest);
+    number(L"SelectionMode",static_cast<DWORD>(options.mode));
+    number(L"Trigger",options.trigger);
+    string(L"Never",options.deny);
+    string(L"Always",options.always);
+    string(L"ExcludedApps",options.apps);
+    string(L"Abbreviations",options.abbreviations);
+    RegCloseKey(key);
+}
+
+bool Settings::exclude_word(View word) {
+    if (word.empty() || word.size()>64 || word.find_first_of(L"\r\n\t ,;")!=View::npos ||
+        listed(options.deny,word) || options.deny.size()+word.size()+1>4095) return false;
+    if (!options.deny.empty()) options.deny+=L" ";
+    options.deny+=word;
+    save_options();
+    return true;
 }
 
 void Settings::set_enabled(bool value) noexcept {
