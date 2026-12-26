@@ -23,4 +23,23 @@ public class KeyMapperWindowsTests
 
         Assert.Equal('п', translated);
     }
+
+    /// <summary>Dead keys through the real ToUnicodeEx boundary: the Greek tonos on «;» returns -1
+    /// with the spacing accent in the buffer, and ConvertWord must compose it (issue #42).</summary>
+    [Fact]
+    public void ConvertWord_composes_greek_dead_key()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        IntPtr greek = LayoutSwitcher.Installed()
+            .FirstOrDefault(hkl => (hkl.ToInt64() & 0x3FF) == 0x08);
+        if (greek == IntPtr.Zero) return; // Greek is optional on CI images.
+
+        var keys = new uint[] { 0x45, 0xBA, 0x49, 0x4E, 0x41, 0x49 }   // e ; i n a i
+            .Select(vk => new TypedKey(vk, Win32.MapVirtualKeyExW(vk, Win32.MAPVK_VK_TO_VSC, greek),
+                Shift: false, Caps: false))
+            .ToList();
+
+        Assert.Equal("είναι", KeyMapper.ConvertWord(keys, greek));
+    }
 }
