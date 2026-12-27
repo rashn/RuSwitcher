@@ -32,6 +32,11 @@ public:
     }
 };
 enum class KeyEffect { Reset, Word, Space };
+// A provider may reactivate the editor during SetValue. Never forgive
+// another key, mouse click or a switch to an unrelated window.
+inline bool can_record_change(UINT_PTR changes,UINT_PTR sameWindowEvents,bool verifiedValue) {
+    return changes==0 || (verifiedValue && changes==sameWindowEvents);
+}
 template<class Bind> Text bind_shortcuts(bool enable, Bind bind) {
     Text conflicts;
     for (int i=0;i<6;++i) {

@@ -62,6 +62,8 @@ struct Engine::Impl {
     HKL first{},second{};
     bool enabled{};
     UINT_PTR generation{1};
+    UINT_PTR focusEvents{};
+    HWND editingWindow{};
     DoubleTap tap;
     InputTarget pending{},typing{};
     HKL pendingLayout{},typingLayout{};
@@ -173,6 +175,7 @@ struct Engine::Impl {
         if (!p || !hwnd) return;
         if (event==EVENT_SYSTEM_FOREGROUND) {
             if (hwnd!=GetForegroundWindow()) return;
+            if (hwnd==p->editingWindow) ++p->focusEvents;
             p->invalidate();
             if (!useful(hwnd)) return;
             p->last=hwnd;
@@ -185,6 +188,7 @@ struct Engine::Impl {
                 }
             }
         } else if (GetAncestor(hwnd,GA_ROOT)==GetForegroundWindow()) {
+            if (GetForegroundWindow()==p->editingWindow) ++p->focusEvents;
             p->invalidate();
         }
     }
@@ -215,8 +219,13 @@ struct Engine::Impl {
             return;
         }
         const auto stamp=generation;
+        const auto initialFocus=focusEvents;
         busy=true;
-        struct Guard { bool& flag; ~Guard(){flag=false;} } guard{busy};
+        editingWindow=t.foreground;
+        struct Guard {
+            Impl& engine;
+            ~Guard(){engine.busy=false;engine.editingWindow=nullptr;}
+        } guard{*this};
         const auto current=[&] {
             InputTarget actual;
             return !modified() && !down(VK_SHIFT) && still_focused(t) &&
@@ -298,13 +307,15 @@ struct Engine::Impl {
             return;
         }
         log_event(L"replacement dispatched");
-        if (generation!=stamp || !still_focused(t)) return;
+        const auto& owner=editor.target();
+        if (!can_record_change(generation-stamp,focusEvents-initialFocus,editor.confirmed_value()) ||
+            !enabled || !still_focused(owner) || source!=GetKeyboardLayout(owner.thread)) return;
         if (action==Action::Case) {
             if (editor.selected || !SetTimer(window,expiryTimer,60000,expire)) clear_case();
-            else { caseOwner=t; caseText=std::move(result.text); }
+            else { caseOwner=owner; caseText=std::move(result.text); }
             return;
         }
-        switch_layout(t,result.layout);
+        switch_layout(owner,result.layout);
         if (opt.remember) remembered[application(t.foreground)]=result.layout;
         const auto caret=editor.caret_after(result.text);
         if (reverting && previous.automatic && opt.suggest && result.text.ends_with(L' ') &&
@@ -313,7 +324,7 @@ struct Engine::Impl {
             SendMessageW(window,kSuggestExclusion,0,0);
         }
         if (SetTimer(window,expiryTimer,60000,expire))
-            undo={t,std::move(result.text),original,result.layout,source,GetTickCount64()+60000,
+            undo={owner,std::move(result.text),original,result.layout,source,GetTickCount64()+60000,
                   caret,action==Action::Space,editor.field()};
     }
 };

@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include <algorithm>
 #include <array>
+#include <memory>
 namespace ruswitcher {
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -71,14 +72,15 @@ bool identify(IUIAutomationElement* element,FieldId& field) {
     return match;
 }
 }
-bool Editor::get_selection(ComPtr<IUIAutomationTextRange>& range) {
+bool Editor::get_selection(ComPtr<IUIAutomationTextRange>& range,
+                           ComPtr<IUIAutomationElement>* field) {
     ComPtr<IUIAutomation> automation;
     ComPtr<IUIAutomationElement> element;
     ComPtr<IUIAutomationTextPattern> pattern;
     ComPtr<IUIAutomationTextRangeArray> ranges;
     BOOL password=TRUE;
     int n{};
-    return SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,
+    const bool ok=SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&automation))) && SUCCEEDED(automation->GetFocusedElement(&element)) &&
         element && SUCCEEDED(element->get_CurrentIsPassword(&password)) && !password &&
         identify(element.Get(),field_) &&
@@ -86,8 +88,20 @@ bool Editor::get_selection(ComPtr<IUIAutomationTextRange>& range) {
         pattern && SUCCEEDED(pattern->GetSelection(&ranges)) && ranges &&
         SUCCEEDED(ranges->get_Length(&n)) && n==1 &&
         SUCCEEDED(ranges->GetElement(0,&range)) && range;
+    if (!ok) return false;
+    if (field) *field=element;
+    return true;
 }
 namespace {
+bool structured(View s) { return s.find_first_of(L"\r\n\t")!=View::npos; }
+bool read_value(IUIAutomationValuePattern* pattern,Text& value) {
+    BSTR data{};
+    if (FAILED(pattern->get_CurrentValue(&data))) return false;
+    const auto size=SysStringLen(data);
+    if (size<=limit) value.assign(data ? data : L"",size);
+    SysFreeString(data);
+    return size<=limit;
+}
 bool span_for(View before, Request req, View expected, Span& span) {
     if (req==Request::Undo) {
         if (expected.empty() || !before.ends_with(expected)) return false;
@@ -153,6 +167,19 @@ bool Editor::open(const InputTarget& target, Request req, View expected) {
 bool Editor::open_range(Request req, View expected) {
     if (!get_selection(selection_) || FAILED(selection_->Clone(&range_)) || !range_) return false;
     selected=!is_empty(selection_.Get());
+    if (req==Request::Undo && structured(expected)) {
+        int moved{};
+        if (selected || expected.size()>limit || !intact(expected) ||
+            FAILED(range_->MoveEndpointByUnit(TextPatternRangeEndpoint_Start,
+                TextUnit_Character,-static_cast<int>(expected.size()),&moved)) ||
+            !read_range(range_.Get(),text) || text!=expected) {
+            log_event(L"range: not final caret");
+            return false;
+        }
+        // The entire value will be checked against this exact snapshot
+        // again immediately before SetValue, on the same runtime ID.
+        return focused_(target_);
+    }
     if (selected) {
         if (req!=Request::Selection && req!=Request::WordOrSelection) return false;
     } else {
@@ -173,6 +200,77 @@ bool Editor::open_range(Request req, View expected) {
         if (!read_range(range_.Get(),text) || text!=wanted) return false;
     }
     return read_range(range_.Get(),text) && !text.empty() && intact(text) && focused_(target_);
+}
+bool safe_value_change(View value,View before,View after) {
+    // This route is only for converting existing line breaks/tabs. Never
+    // expand an abbreviation into control characters or overwrite a suffix.
+    if (value!=before || before.empty() || before.size()>limit || after.size()!=before.size() ||
+        !structured(before) || !intact(before) || !intact(after)) return false;
+    for (size_t i=0;i<before.size();++i)
+        if ((before[i]<32 || after[i]<32) && before[i]!=after[i]) return false;
+    return true;
+}
+bool Editor::replace_value(const Text& output,const std::function<bool()>& current) {
+    ComPtr<IUIAutomationElement> element;
+    ComPtr<IUIAutomationTextRange> active;
+    ComPtr<IUIAutomationValuePattern> value;
+    CONTROLTYPEID type{};
+    BOOL readonly=TRUE,enabled=FALSE;
+    Text actual;
+    // Text providers may expose boundary nodes outside the selection.
+    // Require the selected text and the complete writable value to agree.
+    if (!get_selection(active,std::addressof(element)) ||
+        !equal_span(active.Get(),selection_.Get()) ||
+        (selected && (!read_range(active.Get(),actual) || actual!=text))) {
+        log_event(L"range: selection changed");
+        return false;
+    }
+    if (FAILED(element->get_CurrentControlType(&type)) || type!=UIA_EditControlTypeId ||
+        FAILED(element->get_CurrentIsEnabled(&enabled)) || !enabled ||
+        FAILED(element->GetCurrentPatternAs(UIA_ValuePatternId,IID_PPV_ARGS(&value))) ||
+        !value || FAILED(value->get_CurrentIsReadOnly(&readonly)) || readonly) {
+        log_event(L"range: no writable value");
+        return false;
+    }
+    if (!read_value(value.Get(),actual) || !safe_value_change(actual,text,output) || !current()) {
+        log_event(L"range: partial or changed value");
+        return false;
+    }
+    // A provider can publish the new value asynchronously. No fallback
+    // keystrokes or retries of SetValue, even on a timeout.
+    BSTR replacement=SysAllocStringLen(output.data(),static_cast<UINT>(output.size()));
+    if (!replacement) return false;
+    const auto hr=value->SetValue(replacement);
+    SysFreeString(replacement);
+    if (FAILED(hr)) { log_event(L"range: SetValue failed"); return false; }
+    const auto until=GetTickCount64()+180;
+    do {
+        if (GetForegroundWindow()!=target_.foreground) {
+            log_event(L"range: foreground moved");
+            return false;
+        }
+        if (read_value(value.Get(),actual)) {
+            if (actual==output) {
+                // Some providers change the host HWND when committing a
+                // value. Rebind only after proving the same logical field.
+                InputTarget observed;
+                active.Reset();
+                if (inspect_input_target(observed)!=InputSafety::Editable ||
+                    observed.foreground!=target_.foreground || observed.thread!=target_.thread ||
+                    !get_selection(active) || !focused_(observed)) {
+                    log_event(L"range: invalidated after write");
+                    return false;
+                }
+                target_=observed;
+                confirmedValue_=true;
+                return true;
+            }
+            if (actual!=text) { log_event(L"range: unexpected value"); return false; }
+        }
+        Sleep(5);
+    } while (GetTickCount64()<until);
+    log_event(L"range: value not confirmed");
+    return false;
 }
 bool Editor::replace(const Text& output,const std::function<bool()>& current) {
     if (output.empty() || output==text || output.size()>limit || !intact(output) ||
@@ -199,8 +297,7 @@ bool Editor::replace(const Text& output,const std::function<bool()>& current) {
         latest.replace(start_,end_-start_,output);
         return native_state(snapshot_,a,b) && snapshot_==latest && a==b && b==start_+output.size();
     }
-    if (output.find_first_of(L"\r\n\t")!=Text::npos || text.find_first_of(L"\r\n\t")!=Text::npos)
-        return false;
+    if (structured(output) || structured(text)) return replace_value(output,current);
     Text actual;
     ComPtr<IUIAutomationTextRange> active;
     if (!get_selection(active) || !equal_span(active.Get(),selection_.Get()) ||

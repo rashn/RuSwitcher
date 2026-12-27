@@ -153,6 +153,23 @@ void exercise(const wchar_t* name, bool rich, bool rtl=false) {
 }
 }
 int main() {
+    check(can_record_change(0,0,false),"normal edit without interruptions");
+    check(can_record_change(2,2,true),"verified same-field reactivation");
+    check(!can_record_change(2,2,false),"no exception for unverified field");
+    check(!can_record_change(3,2,true),"intervening user input");
+    check(!can_record_change(1,0,true),"other window activated");
+    constexpr View source=L"ghbdtn\nvbh", result=L"привет\nмир";
+    check(safe_value_change(source,source,result),"whole multiline edit");
+    check(safe_value_change(result,result,source),"whole multiline undo");
+    check(safe_value_change(L"😀\tgh\r\n",L"😀\tgh\r\n",L"😀\tпр\r\n"),"tabs emoji CRLF");
+    check(!safe_value_change(L"s ghbdtn\nvbh",source,result),"preserve prefix");
+    check(!safe_value_change(L"ghbdtn\nvbh!",source,result),"preserve suffix");
+    check(!safe_value_change(L"ghbdtn\rvbh",source,result),"different line ending");
+    check(!safe_value_change(source,source,L"при\nветмир"),"moved newline");
+    check(!safe_value_change(source,source,L"привет\tмир"),"different separator");
+    check(!safe_value_change(L"single",L"single",L"one\ntw"),"no control expansion");
+    check(!safe_value_change(source,source,L"привет\nмир!"),"length change");
+    check(!safe_value_change(source,source,L"привет\nми\xD800"),"malformed output");
     int available=0;
     auto conflict=bind_shortcuts(true,[&](int,int key,bool) {
         if (key==VK_F8 || key==VK_F10) return false;
