@@ -59,7 +59,7 @@ int main(int argc,char** argv) {
         Mapping f(en,ru), r(ru,en);
         auto valid=[&](HKL h,const Text& w) {
             return listed(h==en ? L"hello world don't iphone kubectl" :
-                          L"привет мир меня что-то когда телефон стоит кажется",w);
+                          L"привет мир меня что-то когда телефон стоит кажется делю",w);
         };
         check(f.flip(L"ghbdtn!")==L"привет!" && r.flip(L"привет!")==L"ghbdtn!","word");
         check(f.flip(L"dsktnftn")==L"вылетает","backspace result");
@@ -75,11 +75,24 @@ int main(int argc,char** argv) {
         Options opts;
         check(!f.automatic(L"ghbdtn",opts,valid).layout,"default off");
         opts.automatic=opts.two_caps=opts.typos=opts.expansions=true;
+        prepare_dictionaries(en,ru,opts);
+        const auto first_word=f.automatic(L"vbh",opts,system_word);
+        check(first_word.text==L"мир" && first_word.layout==ru &&
+              r.automatic(L"привет",opts,system_word).text.empty(),"consecutive words after switch");
         opts.abbreviations=L"one=first\r\nсув=С уважением";
         for (auto w:{L"vs",L"jq",L"kubectl",L"https://ghbdtn",L"fooBar",L"IDs",L"B12",L"a",L"hello"})
             check(!f.automatic(w,opts,valid).layout,"preserve");
         check(!r.automatic(L"аххахах",opts,valid).layout,"laugh");
         check(f.automatic(L"RJulf",opts,valid).text==L"Когда","caps");
+        check(f.automatic(L"RJulf!",opts,valid).text==L"Когда!","caps before punctuation");
+        check(r.automatic(L"КОгда,",opts,valid).text==L"Когда,","same-layout caps before punctuation");
+        check(r.automatic(L"тедефон!",opts,valid).text==L"телефон!","typo before punctuation");
+        check(f.selection(L"ltk.!",Mode::Smart,valid).text==L"делю!","selection letter before stop");
+        check(f.automatic(L"ltk.!",opts,valid).text==L"делю!","automatic letter before stop");
+        check(!f.automatic(L"vs.",opts,valid).layout,"short word before stop");
+        check(!f.automatic(L"ghbdtn.exe",opts,valid).layout,"filename");
+        check(f.selection(L"ghbdtn\t😀\r\nруддщ",Mode::Smart,valid).text==L"привет\t😀\r\nhello",
+              "roundtrip mixed scripts and whitespace");
         check(r.automatic(L"1ю8",opts,valid).text==L"1.8","decimal");
         check(r.automatic(L"сув",opts,valid).text==L"С уважением","expansion");
         check(r.automatic(L"тедефон",opts,valid).text==L"телефон","unique typo");
@@ -92,6 +105,13 @@ int main(int argc,char** argv) {
         check(f.automatic(L"ghbdtn",opts,valid).text==L"привет","always");
         opts.deny=L"сув";
         check(!r.automatic(L"сув",opts,valid).layout,"deny before expansion");
+        opts.deny=L"телефон";
+        check(!r.automatic(L"тедефон",opts,valid).layout,"deny typo destination");
+        opts.deny=L"привет";
+        check(!f.automatic(L"ghbdtn!",opts,valid).layout,"deny beats always before punctuation");
+        opts.deny=L"1.8 first";
+        check(!r.automatic(L"1ю8",opts,valid).layout,"deny decimal destination");
+        check(!f.automatic(L"one",opts,valid).layout,"deny expansion destination");
     }
     std::cout<<ran<<" checks; failures: "<<failed<<"\n";
     release_dictionaries();

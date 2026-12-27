@@ -16,8 +16,8 @@ void check(bool ok, const char* description) {
         std::cerr<<"FAIL "<<description<<"\n";
     }
 }
-void exercise(const wchar_t* name, bool rich) {
-    HWND h=CreateWindowExW(0,name,L"",WS_POPUP|ES_MULTILINE|ES_WANTRETURN,
+void exercise(const wchar_t* name, bool rich, bool rtl=false) {
+    HWND h=CreateWindowExW(rtl?WS_EX_RTLREADING|WS_EX_RIGHT:0,name,L"",WS_POPUP|ES_MULTILINE|ES_WANTRETURN,
                            0,0,500,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(h!=nullptr,"create hidden editor");
     if (!h) return;
@@ -84,6 +84,29 @@ void exercise(const wchar_t* name, bool rich) {
     check(change(Request::Undo,fixed,original) && content()==L"ghbdtn\r\n😀\tvbh","unicode multiline undo");
     set(L"ghbdtn אבָ",6,6);
     check(change(Request::Line,L"ghbdtn",L"привет") && content()==L"привет אבָ","RTL suffix");
+    check(change(Request::Undo,L"привет",L"ghbdtn") && content()==L"ghbdtn אבָ","RTL suffix undo");
+    set(L"אבָ ghbdtn שָׁלוֹם",4,10);
+    check(change(Request::Selection,L"ghbdtn",L"привет") && content()==L"אבָ привет שָׁלוֹם","RTL selection");
+    check(change(Request::Undo,L"привет",L"ghbdtn") && content()==L"אבָ ghbdtn שָׁלוֹם","RTL selection undo");
+    set(L"😀 ghbdtn",1,3);
+    Editor half(focus);
+    // Some RichEdit versions snap the endpoint to a whole scalar themselves.
+    check(!half.open(target,Request::Selection) || half.text==L"😀 " || half.text==L" ","reject half emoji");
+    set(L"ghbdtn 😀",0,7);
+    Editor invalid(focus);
+    check(invalid.open(target,Request::Selection) && !invalid.replace(Text(1,0xD800),current)
+          && content()==L"ghbdtn 😀","reject malformed output");
+    if (!rich) {
+        set(L"abc\r\ndef",0,4);
+        Editor line(focus);
+        check(!line.open(target,Request::Selection) || line.text!=L"abc\r","reject half CRLF");
+    }
+    set(L"abc ghbdtn",3,3);
+    Editor expired(focus);
+    check(expired.open(target,Request::Word),"open before read-only");
+    SendMessageW(h,EM_SETREADONLY,TRUE,0);
+    check(!expired.replace(L"def",current) && content()==L"abc ghbdtn","readonly during replacement");
+    SendMessageW(h,EM_SETREADONLY,FALSE,0);
     set(L"ghbdtn.example",6,-1);
     check(!Editor(focus).open(target,Request::Word),"do not replace suggested suffix");
     check(!Editor(focus).open(target,Request::AfterSpace),"selection blocks auto");
@@ -130,11 +153,34 @@ void exercise(const wchar_t* name, bool rich) {
 }
 }
 int main() {
+    int available=0;
+    auto conflict=bind_shortcuts(true,[&](int,int key,bool) {
+        if (key==VK_F8 || key==VK_F10) return false;
+        ++available;
+        return true;
+    });
+    check(conflict==L"F8, F10" && available==4,"preserve available hotkeys");
+    int removed=0;
+    check(bind_shortcuts(false,[&](int,int,bool on){if (!on) ++removed; return false;}).empty() &&
+          removed==6,"release all hotkeys on pause");
+    FieldId id;
+    auto* ids=SafeArrayCreateVector(VT_I4,0,3);
+    if (!ids) return 1;
+    LONG index=2, value=12;
+    SafeArrayPutElement(ids,&index,&value);
+    check(match_field(ids,id) && match_field(ids,id),"stable UIA field");
+    value=13;
+    SafeArrayPutElement(ids,&index,&value);
+    check(!match_field(ids,id) && id.back()==12,"different field in same window");
+    check(!match_field(nullptr,id),"missing runtime id");
+    SafeArrayDestroy(ids);
     exercise(L"Edit",false);
+    exercise(L"Edit",false,true);
     auto module=LoadLibraryExW(L"Msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     check(module!=nullptr,"load system Rich Edit");
     if (module) {
         exercise(L"RICHEDIT50W",true);
+        exercise(L"RICHEDIT50W",true,true);
         FreeLibrary(module);
     }
     std::cout<<checks<<" editor checks; failures: "<<failures<<"\n";

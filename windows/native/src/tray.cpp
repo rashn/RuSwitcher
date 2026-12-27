@@ -1,6 +1,7 @@
 #include "tray.h"
 
 #include "engine.h"
+#include "input_rules.h"
 #include "settings.h"
 
 #include <shellapi.h>
@@ -26,13 +27,20 @@ constexpr UINT kSecondLayoutBase = 300;
 constexpr UINT kIconId = 1;
 
 UINT checked(bool value) noexcept { return MF_STRING | (value ? MF_CHECKED : MF_UNCHECKED); }
+struct PreferencesContext {
+    Settings& settings;
+    HWND dialog{};
+};
 
 INT_PTR CALLBACK preferences(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     auto* settings=reinterpret_cast<Settings*>(GetWindowLongPtrW(dialog,DWLP_USER));
     if (msg==WM_INITDIALOG) {
-        SetWindowLongPtrW(dialog,DWLP_USER,lp);
-        const auto& opt=reinterpret_cast<Settings*>(lp)->options;
+        auto& context=*reinterpret_cast<PreferencesContext*>(lp);
+        context.dialog=dialog;
+        SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(&context.settings));
+        const auto& opt=context.settings.options;
         CheckDlgButton(dialog,1014,opt.suggest?BST_CHECKED:BST_UNCHECKED);
+        CheckDlgButton(dialog,1015,opt.hide_tray?BST_CHECKED:BST_UNCHECKED);
         int index=0;
         for (auto s:{L"Двойной Ctrl",L"Двойной левый Ctrl",L"Двойной правый Ctrl"})
             SendDlgItemMessageW(dialog,1001,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s));
@@ -49,10 +57,12 @@ INT_PTR CALLBACK preferences(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
             SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,4095,0);
             SetDlgItemTextW(dialog,id++,field->c_str());
         }
+        SetForegroundWindow(dialog);
         return TRUE;
     }
     if (msg!=WM_COMMAND || !settings) return FALSE;
     if (LOWORD(wp)==IDCANCEL) { EndDialog(dialog,IDCANCEL); return TRUE; }
+    if (LOWORD(wp)==1016) { EndDialog(dialog,1016); return TRUE; }
     if (LOWORD(wp)!=IDOK) return FALSE;
     auto& opt=settings->options;
     auto trigger=SendDlgItemMessageW(dialog,1001,CB_GETCURSEL,0,0);
@@ -60,6 +70,7 @@ INT_PTR CALLBACK preferences(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     if (trigger<0 || trigger>2 || mode<0 || mode>2) return TRUE;
     opt.trigger=triggers[trigger];
     opt.suggest=IsDlgButtonChecked(dialog,1014)==BST_CHECKED;
+    opt.hide_tray=IsDlgButtonChecked(dialog,1015)==BST_CHECKED;
     opt.mode=static_cast<Mode>(mode);
     int id=1003;
     for (auto* flag:{&opt.automatic,&opt.two_caps,&opt.typos,&opt.expansions,&opt.remember,&opt.hotkeys})
@@ -84,33 +95,49 @@ struct Tray::Impl {
     NOTIFYICONDATAW icon{};
     UINT taskbar_created{};
     bool visible{},dialog_open{};
+    PreferencesContext prefs{settings};
     void bind(bool enable) {
-        bool ok=true;
-        for (int i=0;i<6;++i) {
-            UnregisterHotKey(window,500+i);
-            if (enable && !RegisterHotKey(window,500+i,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,i==5?VK_F6:VK_F7+i))
-                ok=false;
-        }
-        if (!ok) {
-            bind(false);
-            settings.options.hotkeys=false;
-            settings.save_options();
-            MessageBoxW(nullptr,L"Сочетание занято другой программой. Дополнительные клавиши отключены.",
-                        L"RuSwitcher",MB_OK|MB_ICONWARNING);
+        const auto conflicts=bind_shortcuts(enable,[&](int id,int key,bool on) {
+            UnregisterHotKey(window,id);
+            return !on || RegisterHotKey(window,id,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,key);
+        });
+        if (!conflicts.empty()) {
+            const Text message=L"Не удалось назначить Ctrl + Shift для клавиш: "+conflicts+
+                L". Остальные сочетания доступны. Для повторной попытки откройте и сохраните настройки.";
+            MessageBoxW(nullptr,message.c_str(),L"RuSwitcher",MB_OK|MB_ICONWARNING);
         }
     }
     void configure() {
-        if (dialog_open) return;
+        if (dialog_open) {
+            const auto dialog=prefs.dialog;
+            if (dialog && IsWindow(dialog)) {
+                if (IsIconic(dialog)) ShowWindow(dialog,SW_RESTORE);
+                SetForegroundWindow(dialog);
+            }
+            return;
+        }
         dialog_open=true;
         const bool active=engine.enabled();
         engine.set_enabled(false);
         bind(false);
-        if (DialogBoxParamW(instance,MAKEINTRESOURCEW(110),nullptr,preferences,
-                            reinterpret_cast<LPARAM>(&settings))==-1)
+        const auto result=DialogBoxParamW(instance,MAKEINTRESOURCEW(110),nullptr,preferences,
+                                          reinterpret_cast<LPARAM>(&prefs));
+        prefs.dialog=nullptr;
+        if (result==1016) {
+            PostQuitMessage(0);
+            return;
+        }
+        if (result==-1)
             MessageBoxW(nullptr,L"Не удалось открыть настройки.",L"RuSwitcher",MB_OK|MB_ICONERROR);
         engine.set_enabled(active);
         bind(active && settings.options.hotkeys);
         dialog_open=false;
+        if (settings.options.hide_tray && visible) {
+            if (Shell_NotifyIconW(NIM_DELETE,&icon)) visible=false;
+        } else if (!visible && !settings.options.hide_tray && !add()) {
+            MessageBoxW(nullptr,L"Не удалось показать значок. Запустите RuSwitcher ещё раз для настроек.",
+                        L"RuSwitcher",MB_OK|MB_ICONWARNING);
+        }
         refresh();
     }
 
@@ -118,6 +145,7 @@ struct Tray::Impl {
         : window(owner), instance(module), engine(input), settings(preferences) {}
 
     bool add() noexcept {
+        if (settings.options.hide_tray) return true;
         icon = {};
         icon.cbSize = sizeof(icon);
         icon.hWnd = window;
@@ -237,7 +265,7 @@ Tray::~Tray() { delete impl_; }
 bool Tray::show() noexcept { impl_->bind(impl_->engine.enabled() && impl_->settings.options.hotkeys); return impl_->add(); }
 bool Tray::handle(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) noexcept {
     if (message==kSuggestExclusion && impl_->engine.has_suggestion()) {
-        if (!SetTimer(impl_->window,kSuggestionTimer,30000,nullptr)) {
+        if (!impl_->visible || !SetTimer(impl_->window,kSuggestionTimer,30000,nullptr)) {
             impl_->engine.finish_suggestion(false);
             return true;
         }

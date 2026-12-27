@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace ruswitcher {
@@ -60,6 +61,17 @@ Settings::Settings() noexcept {
         for (int index = 0; index < actual; ++index)
             layouts_.push_back({handles[static_cast<std::size_t>(index)],
                                 layout_name(handles[static_cast<std::size_t>(index)])});
+        for (auto& choice:layouts_) {
+            const auto code=static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(choice.handle));
+            const auto duplicates=std::count_if(layouts_.begin(),layouts_.end(),[code](const auto& other) {
+                return LOWORD(reinterpret_cast<ULONG_PTR>(other.handle))==LOWORD(code);
+            });
+            if (duplicates>1) {
+                wchar_t variant[16]{};
+                wsprintfW(variant,L" · %08X",code);
+                choice.name+=variant;
+            }
+        }
     }
 
     HKEY key = open_settings(KEY_QUERY_VALUE);
@@ -85,6 +97,7 @@ Settings::Settings() noexcept {
         options.hotkeys=number(L"ExtraHotkeys")!=0;
         options.expansions=number(L"Expansions")!=0;
         options.suggest=number(L"SuggestExclusion")!=0;
+        options.hide_tray=number(L"HideTray")!=0;
         const auto mode=number(L"SelectionMode");
         if (mode<=2) options.mode=static_cast<Mode>(mode);
         const auto trigger=number(L"Trigger");
@@ -149,6 +162,7 @@ void Settings::save_options() const noexcept {
     number(L"ExtraHotkeys",options.hotkeys);
     number(L"Expansions",options.expansions);
     number(L"SuggestExclusion",options.suggest);
+    number(L"HideTray",options.hide_tray);
     number(L"SelectionMode",static_cast<DWORD>(options.mode));
     number(L"Trigger",options.trigger);
     string(L"Never",options.deny);
@@ -187,13 +201,23 @@ void Settings::save_layout(const wchar_t* name, HKL value) noexcept {
 }
 
 void Settings::set_first_layout(HKL value) noexcept {
-    if (!value || value == second_layout_) return;
+    value=match_layout(reinterpret_cast<ULONG_PTR>(value),layouts_);
+    if (!value || value==first_layout_ || !second_layout_) return;
+    if (value==second_layout_) {
+        second_layout_=first_layout_;
+        save_layout(L"SecondLayout",second_layout_);
+    }
     first_layout_ = value;
     save_layout(L"FirstLayout", value);
 }
 
 void Settings::set_second_layout(HKL value) noexcept {
-    if (!value || value == first_layout_) return;
+    value=match_layout(reinterpret_cast<ULONG_PTR>(value),layouts_);
+    if (!value || value==second_layout_ || !second_layout_) return;
+    if (value==first_layout_) {
+        first_layout_=second_layout_;
+        save_layout(L"FirstLayout",first_layout_);
+    }
     second_layout_ = value;
     save_layout(L"SecondLayout", value);
 }

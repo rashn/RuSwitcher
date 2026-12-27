@@ -49,6 +49,7 @@ struct Undo {
     ULONGLONG until{};
     size_t caret{Text::npos};
     bool automatic{};
+    FieldId field;
 };
 }
 
@@ -135,7 +136,13 @@ struct Engine::Impl {
             }
             return;
         }
-        if (up) return;
+        if (up) {
+            if (vk==VK_SPACE && queued && pendingAction==Action::Space) {
+                KillTimer(window,boundaryTimer);
+                PostMessageW(window,kTriggerMessage,generation,0);
+            }
+            return;
+        }
         const auto& opt=settings.options;
         InputTarget t;
         const bool can_type=!modified() && capture_input_target(t);
@@ -242,7 +249,8 @@ struct Engine::Impl {
                     action==Action::Line ? Request::Line :
                     action==Action::Convert ? (can_word ? Request::Word : Request::Selection) :
                     Request::WordOrSelection;
-        if (!editor.open(t,req,previous.displayed) || (reverting && previous.caret!=editor.caret()) ||
+        if (!editor.open(t,req,previous.displayed) ||
+            (reverting && (previous.caret!=editor.caret() || previous.field!=editor.field())) ||
             !current()) { log_event(L"cancel: range"); return; }
         const Text& original=editor.text;
         if (action==Action::Exclude) {
@@ -280,7 +288,10 @@ struct Engine::Impl {
                 if (original.size()>128) return;
                 result={mapping.manual(original,valid),other};
             }
-            if (cancelled || generation!=stamp || GetTickCount64()>=until) return;
+            if (cancelled || generation!=stamp || GetTickCount64()>=until) {
+                log_event(L"cancel: stale dictionary decision");
+                return;
+            }
         }
         if (!result.layout || !editor.replace(result.text,current)) {
             log_event(result.text==original ? L"unchanged" : L"cancel: replace");
@@ -303,7 +314,7 @@ struct Engine::Impl {
         }
         if (SetTimer(window,expiryTimer,60000,expire))
             undo={t,std::move(result.text),original,result.layout,source,GetTickCount64()+60000,
-                  caret,action==Action::Space};
+                  caret,action==Action::Space,editor.field()};
     }
 };
 Engine::Impl* Engine::Impl::instance{};
@@ -342,10 +353,17 @@ void Engine::shortcut(Action action) noexcept {
         impl_->deadline=GetTickCount64()+900;
     }
 }
-void Engine::set_enabled(bool value) noexcept {impl_->enabled=value; finish_suggestion(false); reset();}
+void Engine::set_enabled(bool value) noexcept {
+    impl_->enabled=false;
+    finish_suggestion(false);
+    reset();
+    if (value) prepare_dictionaries(impl_->first,impl_->second,impl_->settings.options);
+    impl_->enabled=value;
+}
 bool Engine::enabled() const noexcept {return impl_->enabled;}
 void Engine::set_layout_pair(HKL a,HKL b) noexcept {
     impl_->first=a; impl_->second=b;
+    if (impl_->enabled && !impl_->busy) prepare_dictionaries(a,b,impl_->settings.options);
     if (!impl_->busy) impl_->lastMapping.reset();
     impl_->remembered.clear();
     reset();

@@ -108,6 +108,13 @@ thread_local std::vector<Checker> cache;
 }
 
 void release_dictionaries() { cache.clear(); }
+void prepare_dictionaries(HKL first, HKL second, const Options& options) {
+    if (!options.automatic && !options.two_caps && !options.typos) return;
+    for (auto h:{first,second}) {
+        if (h && std::none_of(cache.begin(),cache.end(),[&](const Checker& c){return c.layout==h;}))
+            cache.emplace_back(h);
+    }
+}
 bool system_word(HKL h, const Text& w) {
     // A small positive-only offline vocabulary also works on stripped-down Windows images.
     if (lang(h)==LANG_RUSSIAN && listed(L"привет мир меня тебя когда вылетает кажется телефон что-то что это спасибо как дела могу стоит хорошо здравствуйте пока работает раскладка тест строка текст русский язык второй слово первая строка поэт продолжение",w)) return true;
@@ -267,7 +274,10 @@ Decision Mapping::automatic(View w, const Options& o, const Dictionary& valid) c
     if (w.empty() || w.size()>64 || listed(o.deny,w)) return {};
     if (o.expansions) {
         auto full=expansion(o.abbreviations,w);
-        if (!full.empty()) return {full,source};
+        if (!full.empty()) {
+            if (listed(o.deny,full)) return {};
+            return {full,source};
+        }
     }
     const Text image=flip(w);
     if (o.typos && w.size()>=3 && image.size()==w.size() && digit(w.front()) && digit(w.back())) {
@@ -278,26 +288,32 @@ Decision Mapping::automatic(View w, const Options& o, const Dictionary& valid) c
                 !letter(w[i]) || (image[i]!=L'.' && image[i]!=L',')) { ok=false; break; }
             changed=true;
         }
-        if (ok && changed) return {image,source};
+        if (ok && changed && !listed(o.deny,image)) return {image,source};
     }
-    if (code(w) || w.size()<2 || image==w) return {};
     size_t end=w.size();
     while (end && is_trailing_punctuation(w[end-1])) --end;
     View core=w.substr(0,end);
-    Text mapped=flip(core,false);
-    if (core.size()<2 || listed(o.deny,core) || listed(o.deny,mapped)) return {};
-    if (o.automatic && shape(mapped) &&
-        (listed(o.always,mapped) ||
-         ((lang(source)==LANG_ENGLISH || lang(source)==LANG_RUSSIAN) &&
-          (lang(target)==LANG_ENGLISH || lang(target)==LANG_RUSSIAN) &&
-          !known(source,core,valid) && known(target,mapped,valid)))) {
-        if (o.two_caps && two_caps(mapped) && valid(target,lower(mapped))) mapped=title(mapped);
-        return {mapped+Text(w.substr(end)),target};
+    if (core.size()<2 || code(core) || listed(o.deny,core)) return {};
+    const auto suffix=w.substr(end);
+    if (o.automatic && image!=w) {
+        const bool enru=(lang(source)==LANG_ENGLISH && lang(target)==LANG_RUSSIAN) ||
+                        (lang(source)==LANG_RUSSIAN && lang(target)==LANG_ENGLISH);
+        const bool eligible=enru && !known(source,core,valid);
+        // Prefer sentence punctuation. A final OEM key can also be the
+        // last letter of the word, with other punctuation following it.
+        for (size_t n=end; n<=w.size() && n<=end+1; ++n) {
+            Text mapped=flip(w.substr(0,n),false);
+            if (listed(o.deny,mapped)) return {};
+            if (!shape(mapped) || (!listed(o.always,mapped) && !(eligible && known(target,mapped,valid))))
+                continue;
+            if (o.two_caps && two_caps(mapped) && valid(target,lower(mapped))) mapped=title(mapped);
+            return {mapped+Text(w.substr(n)),target};
+        }
     }
-    if (o.two_caps && two_caps(w) && valid(source,lower(w))) return {title(w),source};
+    if (o.two_caps && two_caps(core) && valid(source,lower(core))) return {title(core)+Text(suffix),source};
     if (o.typos) {
-        auto fixed=typo(w,valid);
-        if (!fixed.empty()) return {fixed,source};
+        auto fixed=typo(core,valid);
+        if (!fixed.empty() && !listed(o.deny,fixed)) return {fixed+Text(suffix),source};
     }
     return {};
 }
@@ -340,9 +356,9 @@ Decision Mapping::selection(View text, Mode mode, const Dictionary& valid) const
             Text candidate=direction->flip(core,false);
             if (!shape(candidate) || !known(direction->target,candidate,valid)) {
                 if (end==raw.size()) continue;
-                candidate=direction->flip(raw,false);
+                candidate=direction->flip(raw.substr(0,end+1),false);
                 if (!shape(candidate) || !known(direction->target,candidate,valid)) continue;
-                end=raw.size();
+                ++end;
             }
             p.output=candidate+Text(raw.substr(end));
         } else {

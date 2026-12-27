@@ -12,6 +12,7 @@ enum class Mode { Smart, Direction, ByText };
 struct Options {
     Mode mode{Mode::Smart};
     bool automatic{}, two_caps{}, typos{}, expansions{}, remember{}, hotkeys{}, suggest{};
+    bool hide_tray{};
     DWORD trigger{VK_CONTROL};
     Text deny, always, apps, abbreviations;
 };
@@ -32,6 +33,7 @@ public:
 using Dictionary = std::function<bool(HKL, const Text&)>;
 bool system_word(HKL layout, const Text& lower);
 void release_dictionaries();
+void prepare_dictionaries(HKL first, HKL second, const Options& options);
 bool listed(View words, View word);
 Text cycle_case(View text, bool selection, unsigned& step);
 struct Span { size_t start{}, end{}; };

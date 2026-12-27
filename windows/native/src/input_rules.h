@@ -32,6 +32,17 @@ public:
     }
 };
 enum class KeyEffect { Reset, Word, Space };
+template<class Bind> Text bind_shortcuts(bool enable, Bind bind) {
+    Text conflicts;
+    for (int i=0;i<6;++i) {
+        const auto key=i==5?VK_F6:VK_F7+i;
+        if (!bind(500+i,key,enable) && enable) {
+            if (!conflicts.empty()) conflicts+=L", ";
+            conflicts+=L"F"+std::to_wstring(key-VK_F1+1);
+        }
+    }
+    return conflicts;
+}
 inline KeyEffect key_effect(DWORD vk,bool can_type,bool continuing,const Options& opt) {
     if (!can_type) return KeyEffect::Reset;
     if (continuing && vk==VK_SPACE && (opt.automatic || opt.typos || opt.two_caps || opt.expansions))

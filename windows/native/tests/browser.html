@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>RuSwitcher · Local input test</title>
+<style>
+ body { margin: 3em auto; max-width: 760px; font: 16px system-ui; color:#192445; background:#f7f8fb }
+ label, input, textarea, [contenteditable] { display:block; margin:8px 0 }
+ input, textarea, [contenteditable] { background:white; padding:10px; font:20px Consolas, monospace; width:95%; border:1px solid #90a4bf }
+ output { font:18px Consolas, monospace; color:#365a40 }
+</style>
+<h2>RuSwitcher · Локальная проверка</h2>
+<p>Нет отправки формы или сетевых запросов. Используйте только тестовый текст.</p>
+<output id="counts">Enter: 0 · Tab: 0</output>
+<label>Однострочное поле<input autocomplete="off" spellcheck="false" value="ghbdtn"></label>
+<label>Сообщение<textarea rows="3" spellcheck="false">ghbdtn
+vbh</textarea></label>
+<div role="textbox" aria-label="Редактируемый блок" contenteditable="true" spellcheck="false">ghbdtn</div>
+<label>Только чтение<input readonly value="ghbdtn"></label>
+<script>
+let enters = 0, tabs = 0;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter') enters++;
+  if (e.key === 'Tab') tabs++;
+  document.querySelector('#counts').textContent = 'Enter: ' + enters + ' · Tab: ' + tabs;
+});
+</script>
+</html>

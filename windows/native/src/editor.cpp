@@ -8,6 +8,18 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr size_t limit=16384;
 constexpr ULONG_PTR marker=0x52555357;
+bool intact(View text) {
+    for (size_t i=0;i<text.size();++i) {
+        if (IS_HIGH_SURROGATE(text[i])) {
+            ++i;
+            if (i==text.size() || !IS_LOW_SURROGATE(text[i])) return false;
+        } else if (IS_LOW_SURROGATE(text[i]) || !text[i]) return false;
+    }
+    return true;
+}
+bool splits_break(View text,size_t at) {
+    return at>0 && at<text.size() && text[at-1]==L'\r' && text[at]==L'\n';
+}
 bool send(HWND window, UINT msg, WPARAM w, LPARAM l, DWORD_PTR& result) {
     return SendMessageTimeoutW(window,msg,w,l,SMTO_ABORTIFHUNG|SMTO_BLOCK,150,&result)!=0;
 }
@@ -23,7 +35,43 @@ bool is_empty(IUIAutomationTextRange* range) {
     return SUCCEEDED(range->CompareEndpoints(TextPatternRangeEndpoint_Start,range,
         TextPatternRangeEndpoint_End,&diff)) && diff==0;
 }
-bool get_selection(ComPtr<IUIAutomationTextRange>& range) {
+bool equal_span(IUIAutomationTextRange* left,IUIAutomationTextRange* right) {
+    // Providers can represent the same logical boundary with different
+    // text nodes (the last character vs. the end of its parent).
+    BOOL exact=FALSE;
+    if (SUCCEEDED(left->Compare(right,&exact)) && exact) return true;
+    for (auto endpoint:{TextPatternRangeEndpoint_Start,TextPatternRangeEndpoint_End}) {
+        int diff{};
+        if (FAILED(left->CompareEndpoints(endpoint,right,endpoint,&diff)) || diff) return false;
+    }
+    return true;
+}
+}
+bool match_field(SAFEARRAY* ids,FieldId& field) {
+    if (!ids) return false;
+    LONG first{},last{};
+    const bool valid=SafeArrayGetDim(ids)==1 && SafeArrayGetElemsize(ids)==sizeof(int) &&
+        SUCCEEDED(SafeArrayGetLBound(ids,1,&first)) && SUCCEEDED(SafeArrayGetUBound(ids,1,&last)) &&
+        first==0 && last>=0 && last<256;
+    int* data{};
+    bool same=false;
+    if (valid && SUCCEEDED(SafeArrayAccessData(ids,reinterpret_cast<void**>(&data)))) {
+        if (field.empty()) field.assign(data,data+last+1);
+        same=std::equal(field.begin(),field.end(),data,data+last+1);
+        SafeArrayUnaccessData(ids);
+    }
+    return same;
+}
+namespace {
+bool identify(IUIAutomationElement* element,FieldId& field) {
+    SAFEARRAY* ids{};
+    if (FAILED(element->GetRuntimeId(&ids)) || !ids) return false;
+    const bool match=match_field(ids,field);
+    SafeArrayDestroy(ids);
+    return match;
+}
+}
+bool Editor::get_selection(ComPtr<IUIAutomationTextRange>& range) {
     ComPtr<IUIAutomation> automation;
     ComPtr<IUIAutomationElement> element;
     ComPtr<IUIAutomationTextPattern> pattern;
@@ -33,11 +81,13 @@ bool get_selection(ComPtr<IUIAutomationTextRange>& range) {
     return SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&automation))) && SUCCEEDED(automation->GetFocusedElement(&element)) &&
         element && SUCCEEDED(element->get_CurrentIsPassword(&password)) && !password &&
+        identify(element.Get(),field_) &&
         SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId,IID_PPV_ARGS(&pattern))) &&
         pattern && SUCCEEDED(pattern->GetSelection(&ranges)) && ranges &&
         SUCCEEDED(ranges->get_Length(&n)) && n==1 &&
         SUCCEEDED(ranges->GetElement(0,&range)) && range;
 }
+namespace {
 bool span_for(View before, Request req, View expected, Span& span) {
     if (req==Request::Undo) {
         if (expected.empty() || !before.ends_with(expected)) return false;
@@ -95,9 +145,10 @@ bool Editor::open(const InputTarget& target, Request req, View expected) {
         if (!span_for(View(snapshot_).substr(0,cursor_),req,expected,span)) return false;
         start_=span.start; end_=cursor_;
     }
-    if (end_-start_>limit || end_==start_) return false;
+    if (end_-start_>limit || end_==start_ || splits_break(snapshot_,start_) ||
+        splits_break(snapshot_,end_)) return false;
     text=snapshot_.substr(start_,end_-start_);
-    return true;
+    return intact(text);
 }
 bool Editor::open_range(Request req, View expected) {
     if (!get_selection(selection_) || FAILED(selection_->Clone(&range_)) || !range_) return false;
@@ -121,10 +172,10 @@ bool Editor::open_range(Request req, View expected) {
             TextUnit_Character,-static_cast<int>(editing_length(wanted)),&moved))) return false;
         if (!read_range(range_.Get(),text) || text!=wanted) return false;
     }
-    return read_range(range_.Get(),text) && !text.empty() && focused_(target_);
+    return read_range(range_.Get(),text) && !text.empty() && intact(text) && focused_(target_);
 }
 bool Editor::replace(const Text& output,const std::function<bool()>& current) {
-    if (output.empty() || output==text || output.size()>limit || output.find(L'\0')!=Text::npos ||
+    if (output.empty() || output==text || output.size()>limit || !intact(output) ||
         !current()) return false;
     if (native_) {
         Text latest;
@@ -152,14 +203,10 @@ bool Editor::replace(const Text& output,const std::function<bool()>& current) {
         return false;
     Text actual;
     ComPtr<IUIAutomationTextRange> active;
-    BOOL equal=FALSE;
-    if (!get_selection(active) || FAILED(active->Compare(selection_.Get(),&equal)) || !equal ||
+    if (!get_selection(active) || !equal_span(active.Get(),selection_.Get()) ||
         !read_range(range_.Get(),actual) || actual!=text || !current()) return false;
-    if (!selected && FAILED(range_->Select())) return false;
-    active.Reset();
-    if (!get_selection(active) || FAILED(active->Compare(range_.Get(),&equal)) || !equal ||
-        !read_range(active.Get(),actual) || actual!=text || !current()) return false;
     std::vector<INPUT> inputs;
+    inputs.reserve(2*output.size());
     for (auto c:output) {
         INPUT key{};
         key.type=INPUT_KEYBOARD;
@@ -170,6 +217,29 @@ bool Editor::replace(const Text& output,const std::function<bool()>& current) {
         key.ki.dwFlags|=KEYEVENTF_KEYUP;
         inputs.push_back(key);
     }
-    return current() && SendInput(static_cast<UINT>(inputs.size()),inputs.data(),sizeof(INPUT))==inputs.size();
+    if (!current() || (!selected && FAILED(range_->Select()))) return false;
+    // Out-of-process providers can acknowledge Select before the renderer
+    // publishes the range. Only wait while its previous caret is unchanged.
+    const auto until=GetTickCount64()+180;
+    for (;;) {
+        active.Reset();
+        if (!focused_(target_) || !get_selection(active)) return false;
+        if (equal_span(active.Get(),range_.Get())) break;
+        if (selected || !is_empty(active.Get()) || !equal_span(active.Get(),selection_.Get())) {
+            log_event(L"range: endpoints changed");
+            return false;
+        }
+        if (GetTickCount64()>=until || !current()) {
+            log_event(L"range: selection timed out");
+            return false;
+        }
+        Sleep(5);
+    }
+    if (!read_range(active.Get(),actual) || actual!=text) return false;
+    if (!current()) {
+        log_event(L"range: changed while selecting");
+        return false;
+    }
+    return SendInput(static_cast<UINT>(inputs.size()),inputs.data(),sizeof(INPUT))==inputs.size();
 }
 } // namespace ruswitcher
