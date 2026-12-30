@@ -14,59 +14,66 @@ enum Dict {
         return FrequencyPacks.pack(for: two) != nil || languages().contains { String($0.prefix(2)) == two }
     }
 
-    /// Вердикт пробы и когда он получен (systemUptime). «Слепой» перепроверяется раз в минуту:
-    /// при входе AppleSpell отвечает с тайм-аутами, и ошибочное «слепой» у ru/en выключало бы
-    /// автоконвертацию до перезапуска (#66). «Не слепой» достоверен: его даёт только живая служба.
-    @MainActor private static var blindCache: [String: (blind: Bool, at: TimeInterval)] = [:]
-    /// Служба не ответила на контрольный запрос — следующая попытка пробы не раньше этого момента,
-    /// чтобы тайм-ауты не повторялись на каждом слове.
+    /// Вердикт пробы, когда получен (systemUptime) и сколько раз подтверждён. «Слепой»
+    /// перепроверяется через минуту, пока не подтвердится дважды: при входе AppleSpell отвечает
+    /// с тайм-аутами, и ошибочное «слепой» у ru/en выключало бы автоконвертацию до перезапуска
+    /// (#66). «Не слепой» достоверен: его даёт только живая служба.
+    @MainActor private static var blindCache: [String: (blind: Bool, at: TimeInterval, confirmed: Int)] = [:]
+    /// Служба не ответила на контрольный запрос — до этого момента её не дёргаем (тайм-ауты
+    /// не должны повторяться на каждом слове), а решения автоконвертации не принимаем.
     @MainActor private static var probeRetryAt = -TimeInterval.infinity
+
+    /// Служба проверки отвечает и список словарей известен. Пока нет — любая проверка «слово»,
+    /// и автоконвертация решать не должна (#66: перебой AppleSpell при входе в систему).
+    @MainActor static var serviceReady: Bool {
+        !languages().isEmpty && ProcessInfo.processInfo.systemUptime >= probeRetryAt
+    }
 
     /// Слепой словарь: системная проверка принимает как слово любую строку своей
     /// письменности. На macOS 27 так у иврита, греческого, польского, чешского, венгерского,
     /// румынского и ещё десятка языков: язык числится в availableLanguages, а словаря нет.
     /// Проверяем бессмыслицей, набранной в раскладке этого языка (DynamicKeyMapping.gibberish):
-    /// настоящий словарь её отвергает. Ошибиться проба может только в безопасную сторону:
-    /// если настоящий словарь вдруг примет бессмыслицу, авто-путь станет осторожнее.
+    /// настоящий словарь её отвергает. Пока ответа нет, язык считаем слепым — это осторожная
+    /// сторона: в него не конвертируем и правки слова не делаем.
     /// false, если языка нет в текущей паре (пробу не из чего набрать).
     @MainActor static func isBlind(_ lang: String) -> Bool {
         let two = String(lang.lowercased().prefix(2))
         let now = ProcessInfo.processInfo.systemUptime
         let cached = blindCache[two]
-        if let cached, !(cached.blind && now - cached.at > 60) { return cached.blind }
-        guard now >= probeRetryAt else { return cached?.blind ?? false }
+        if let cached, !(cached.blind && cached.confirmed < 2 && now - cached.at > 60) { return cached.blind }
+        guard now >= probeRetryAt else { return cached?.blind ?? true }
         // Список словарей ещё не пришёл (служба не ответила) — решать не из чего, не кэшируем.
         let langs = languages()
-        guard !langs.isEmpty else { return cached?.blind ?? false }
+        guard !langs.isEmpty else { return cached?.blind ?? true }
         // Языка нет в списке словарей совсем (казахский, белорусский, грузинский, армянский…):
         // NSSpellChecker принимает для него что угодно, но это не «слепой» словарь, а его
         // отсутствие, и decide давно обрабатывает его односторонней проверкой. Слепым
         // посчитать нельзя: пропала бы конверсия из этих раскладок.
         guard langs.contains(where: { String($0.prefix(2)) == two }) else {
-            blindCache[two] = (false, now)
+            blindCache[two] = (false, now, 0)
             return false
         }
         guard let probe = DynamicKeyMapping.gibberish(forLang: two) else { return cached?.blind ?? false }
         // Служба, которая не ответила (тайм-аут), считает словом всё подряд. Поэтому проба
         // стоит между двумя контрольными запросами: английский словарь настоящий и бессмыслицу
-        // отвергает, только если служба жива. Ожила или упала посередине — вердикту не верим
-        // (#66: ru записывался слепым до перезапуска). Английская бессмыслица — та же проба
-        // для en, поэтому для en хватает одного запроса.
+        // отвергает, только если служба жива. Ожила или упала посередине — вердикту не верим.
+        // Английская бессмыслица — та же проба для en, поэтому для en хватает одного запроса.
         let control = "zxjvzkxj"
         func serviceAlive() -> Bool { !isValidWord(control, lang: "en") }
-        guard serviceAlive() else { return postpone(two, cached, now) }
+        guard serviceAlive() else { return postpone(two, cached) }
         let blind = two == "en" ? false : isValidWord(probe, lang: two)
-        if blind { guard serviceAlive() else { return postpone(two, cached, now) } }
-        blindCache[two] = (blind, now)
+        if blind { guard serviceAlive() else { return postpone(two, cached) } }
+        let confirmed = blind && cached?.blind == true ? (cached?.confirmed ?? 0) + 1 : 0
+        blindCache[two] = (blind, ProcessInfo.processInfo.systemUptime, confirmed)
         if cached?.blind != blind { rslog("dict: \(two) blind=\(blind)") }
         return blind
     }
 
-    @MainActor private static func postpone(_ two: String, _ cached: (blind: Bool, at: TimeInterval)?,
-                                            _ now: TimeInterval) -> Bool {
-        probeRetryAt = now + 10
+    @MainActor private static func postpone(_ two: String,
+                                            _ cached: (blind: Bool, at: TimeInterval, confirmed: Int)?) -> Bool {
+        probeRetryAt = ProcessInfo.processInfo.systemUptime + 10   // после ожидания ответа службы
         rslog("dict: spell checker not answering, blind check for \(two) postponed")
-        return cached?.blind ?? false
+        return cached?.blind ?? true
     }
 
     /// Когда последний раз спрашивали список словарей (systemUptime).
@@ -76,17 +83,16 @@ enum Dict {
         if let cached = cachedLanguages { return cached }
         // Пустой список — служба не ответила (тайм-аут при входе в систему, #66). Не запоминаем:
         // иначе ru и en до перезапуска считались бы недоступными и автоконвертация молчала бы.
-        // Переспрашиваем не чаще раза в 5 с, чтобы не ждать тайм-аут на каждом слове.
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - languagesAskedAt >= 5 else { return [] }
-        languagesAskedAt = now
+        // Неполный тоже: английский словарь есть в любой macOS. Переспрашиваем не чаще раза в 5 с.
+        guard ProcessInfo.processInfo.systemUptime - languagesAskedAt >= 5 else { return [] }
         let langs = checker.availableLanguages
-        if langs.isEmpty {
-            rslog("dict: no spell-check languages yet, will ask again")
-        } else {
+        languagesAskedAt = ProcessInfo.processInfo.systemUptime   // после ответа: тайм-аут не съедает паузу
+        if langs.contains(where: { $0.hasPrefix("en") }) {
             cachedLanguages = langs
+            return langs
         }
-        return langs
+        rslog("dict: spell-check language list not ready (\(langs.count)), will ask again")
+        return []
     }
 
     /// Прогрев: первое обращение к NSSpellChecker поднимает XPC-процесс AppleSpell
@@ -148,6 +154,9 @@ enum LayoutDetector {
         // В список кладётся целевое слово (напр. «жоппа»); так правильно набранное слово
         // не даёт пинг-понг. Жёсткие гейты (secure/denied-app/never) проверены ДО decide.
         if AutoSwitchPolicy.isAlwaysConvert(converted) { return .switchToConverted }
+        // Служба проверки орфографии не отвечает (#66: тайм-ауты при входе): любая проверка
+        // даёт «слово», и решения были бы случайными. Ждём, ручной триггер работает.
+        guard Dict.serviceReady else { return .undecided }
 
         // --- мягкие вето (дёшево, до словаря) ---
         // 1 буква — не трогаем никогда (неоднозначность запредельная). 2 буквы —

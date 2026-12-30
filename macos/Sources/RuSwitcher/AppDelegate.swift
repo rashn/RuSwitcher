@@ -77,9 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Прогрев NSSpellChecker: первый чек поднимает XPC AppleSpell (сотни мс на main) —
         // прогреваем в тихую паузу после старта, а не на первом пробеле пользователя. При входе
-        // в систему AppleSpell сам ещё отвечает с тайм-аутами (#66) — даём ему время.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (startedAsLoginItem ? 20 : 2)) {
+        // в систему AppleSpell может ещё отвечать с тайм-аутами (#66): тогда ничего не
+        // запоминается, и через 20 с прогреваем ещё раз.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             Task { @MainActor in Dict.warmUp() }
+        }
+        if startedAsLoginItem {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+                Task { @MainActor in Dict.warmUp() }
+            }
         }
 
         // Скрытая иконка: reopen-событие приходит только УЖЕ работающему приложению.
