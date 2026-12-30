@@ -63,6 +63,15 @@ int main(int argc,char** argv) {
         };
         check(f.flip(L"ghbdtn!")==L"привет!" && r.flip(L"привет!")==L"ghbdtn!","word");
         check(f.flip(L"dsktnftn")==L"вылетает","backspace result");
+        const auto typed=f.at_caret(L"ghbdtn",valid);
+        check(typed.text==L"привет" && typed.layout==ru,"manual word without selection");
+        const auto clicked=r.at_caret(L"ghbdtn!  ",valid);
+        check(clicked.text==L"привет!  " && clicked.layout==ru,"layout already switched");
+        check(f.at_caret(L"ghbdtn.\u00a0",valid).text==L"привет.\u00a0","nonbreaking space");
+        check(f.at_caret(L"руддщ ",valid).text==L"hello ","reverse with space");
+        check(!f.at_caret(L"  ",valid).layout && !f.at_caret(Text(129,L'a'),valid).layout,
+              "bound manual token");
+        check(!f.at_caret(L"λόγος",valid).layout,"outside pair");
         check(f.flip(L"Rf;tncz")==L"Кажется","OEM");
         check(f.manual(L"ltk.!",[](HKL,const Text& w){return w==L"делю";})==L"делю!" &&
               f.manual(L"ghbdtn.",valid)==L"привет.","letter or sentence end");

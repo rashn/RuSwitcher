@@ -5,7 +5,12 @@
 #include <uiautomation.h>
 #include <wrl/client.h>
 namespace ruswitcher {
-enum class Request { Word, Selection, WordOrSelection, Line, AfterSpace, Undo };
+enum class Request { Word, Selection, WordOrSelection, Manual, Line, AfterSpace, Undo };
+// While typing, a nonempty selection may be an inline suggestion.
+// Otherwise resolve the user's explicit command from the live caret.
+constexpr Request manual_request(bool typing) {
+    return typing ? Request::Word : Request::Manual;
+}
 using FieldId = std::vector<int>;
 bool match_field(SAFEARRAY* ids,FieldId& field);
 bool safe_value_change(View value, View before, View after);

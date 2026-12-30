@@ -233,7 +233,7 @@ struct Engine::Impl {
                 source==GetKeyboardLayout(t.thread) && enabled && generation==stamp;
         };
         HKL other=paired_target_layout(source,first,second);
-        const bool can_word=same_input_target(typing,t) && typingLayout==source;
+        const bool justTyped=same_input_target(typing,t) && typingLayout==source;
         auto previous=std::exchange(undo,Undo{});
         if (action!=Action::Case) clear_case();
         typing={};
@@ -256,7 +256,7 @@ struct Engine::Impl {
         Editor editor;
         Request req=reverting ? Request::Undo : action==Action::Space ? Request::AfterSpace :
                     action==Action::Line ? Request::Line :
-                    action==Action::Convert ? (can_word ? Request::Word : Request::Selection) :
+                    action==Action::Convert ? manual_request(justTyped) :
                     Request::WordOrSelection;
         if (!editor.open(t,req,previous.displayed) ||
             (reverting && (previous.caret!=editor.caret() || previous.field!=editor.field())) ||
@@ -294,8 +294,7 @@ struct Engine::Impl {
             } else if (editor.selected || action==Action::Line) {
                 result=mapping.selection(original,opt.mode,valid);
             } else {
-                if (original.size()>128) return;
-                result={mapping.manual(original,valid),other};
+                result=mapping.at_caret(original,valid);
             }
             if (cancelled || generation!=stamp || GetTickCount64()>=until) {
                 log_event(L"cancel: stale dictionary decision");

@@ -102,10 +102,21 @@ bool read_value(IUIAutomationValuePattern* pattern,Text& value) {
     SysFreeString(data);
     return size<=limit;
 }
+bool accepts_selection(Request req) {
+    return req==Request::Selection || req==Request::WordOrSelection || req==Request::Manual;
+}
 bool span_for(View before, Request req, View expected, Span& span) {
     if (req==Request::Undo) {
         if (expected.empty() || !before.ends_with(expected)) return false;
         span={before.size()-expected.size(),before.size()};
+    } else if (req==Request::Manual || req==Request::Word) {
+        const auto end=before.find_last_not_of(L" \u00a0");
+        if (end==View::npos) return false;
+        span=word_span(before,end+1,false);
+        const auto token=before.substr(span.start,span.end-span.start);
+        if (before.size()-span.start>128 ||
+            std::any_of(token.begin(),token.end(),[](wchar_t c){return c<32 || c==127;}))
+            return false;
     } else {
         span=req==Request::Line ? line_span(before,before.size()) :
              word_span(before,before.size(),req==Request::AfterSpace);
@@ -151,7 +162,7 @@ bool Editor::open(const InputTarget& target, Request req, View expected) {
     if (!native_state(snapshot_,anchor_,cursor_)) return false;
     selected=anchor_!=cursor_;
     if (selected) {
-        if (req!=Request::Selection && req!=Request::WordOrSelection) return false;
+        if (!accepts_selection(req)) return false;
         start_=anchor_; end_=std::min(cursor_,snapshot_.size());
     } else {
         if (req==Request::Selection) return false;
@@ -181,7 +192,7 @@ bool Editor::open_range(Request req, View expected) {
         return focused_(target_);
     }
     if (selected) {
-        if (req!=Request::Selection && req!=Request::WordOrSelection) return false;
+        if (!accepts_selection(req)) return false;
     } else {
         if (req==Request::Selection) return false;
         int moved{};

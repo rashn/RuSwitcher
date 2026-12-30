@@ -48,6 +48,7 @@ public:
     Mapping(HKL from, HKL to);
     Text flip(View token, bool preserve_suffix = true) const;
     Text manual(View token, const Dictionary& valid) const;
+    Decision at_caret(View text, const Dictionary& valid) const;
     Text typo(View typed, const Dictionary& valid) const;
     Decision automatic(View word, const Options& options, const Dictionary& valid) const;
     Decision selection(View text, Mode mode, const Dictionary& valid) const;

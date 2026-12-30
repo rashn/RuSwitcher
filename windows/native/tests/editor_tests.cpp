@@ -70,6 +70,23 @@ void exercise(const wchar_t* name, bool rich, bool rtl=false) {
         return ok;
     };
     set(L"abc ghbdtn end",10,10);
+    check(change(manual_request(false),L"ghbdtn",L"привет") && content()==L"abc привет end",
+          "manual after navigation without typing history");
+    check(change(Request::Undo,L"привет",L"ghbdtn"),"undo after navigation");
+    set(L"abc ghbdtn!  end",13,13);
+    check(change(manual_request(false),L"ghbdtn!  ",L"привет!  ") && content()==L"abc привет!  end",
+          "preserve spaces, punctuation and suffix");
+    check(change(Request::Undo,L"привет!  ",L"ghbdtn!  ") && content()==L"abc ghbdtn!  end",
+          "undo with spaces");
+    set(L"abc ghbdtn",4,10);
+    check(change(manual_request(false),L"ghbdtn",L"привет") && content()==L"abc привет",
+          "explicit selection still takes priority");
+    for (auto s:{L"abc\r\n  ",L"abc\t ",L"abc\x007F",L"   "}) {
+        set(s,-1,-1);
+        SendMessageW(h,EM_SETSEL,GetWindowTextLengthW(h),GetWindowTextLengthW(h));
+        check(!Editor(focus).open(target,manual_request(false)),"do not cross line, tab, DEL or empty field");
+    }
+    set(L"abc ghbdtn end",10,10);
     check(change(Request::Word,L"ghbdtn",L"привет") && content()==L"abc привет end","word and suffix");
     check(change(Request::Undo,L"привет",L"ghbdtn") && content()==L"abc ghbdtn end","undo word");
     check(change(Request::Line,L"abc ghbdtn",L"тест") && content()==L"тест end","line before caret");
@@ -108,7 +125,7 @@ void exercise(const wchar_t* name, bool rich, bool rtl=false) {
     check(!expired.replace(L"def",current) && content()==L"abc ghbdtn","readonly during replacement");
     SendMessageW(h,EM_SETREADONLY,FALSE,0);
     set(L"ghbdtn.example",6,-1);
-    check(!Editor(focus).open(target,Request::Word),"do not replace suggested suffix");
+    check(!Editor(focus).open(target,manual_request(true)),"do not replace suggested suffix");
     check(!Editor(focus).open(target,Request::AfterSpace),"selection blocks auto");
     set(L"",0,0);
     check(!Editor(focus).open(target,Request::Word),"empty after deletion");

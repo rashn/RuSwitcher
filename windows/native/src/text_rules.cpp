@@ -243,6 +243,26 @@ Text Mapping::manual(View w, const Dictionary& valid) const {
     return stem+Text(w.substr(end));
 }
 
+Decision Mapping::at_caret(View text,const Dictionary& valid) const {
+    const auto last=text.find_last_not_of(L" \u00a0");
+    if (last==View::npos || text.size()>128) return {};
+    const auto token=text.substr(0,last+1);
+    const Text spaces(text.substr(last+1));
+    // A click or paste can leave the layout different from the one
+    // used to enter this word. Use the other direction only if unambiguous.
+    bool mapped=false,unmapped=false;
+    for (auto c:token) if (letter(c)) {
+        if (find(c)) mapped=true;
+        else unmapped=true;
+    }
+    if (unmapped && !mapped) {
+        Mapping reverse(target,source);
+        for (auto c:token) if (letter(c) && !reverse.find(c)) return {};
+        return {reverse.manual(token,valid)+spaces,source};
+    }
+    return {manual(token,valid)+spaces,target};
+}
+
 Text Mapping::typo(View typed, const Dictionary& valid) const {
     if (typed.size()<5 || typed.size()>20 || !letters(typed) || code(typed) ||
         two_caps(typed) || valid(source,lower(typed))) return {};
