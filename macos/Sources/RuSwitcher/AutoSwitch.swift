@@ -61,8 +61,13 @@ enum Dict {
         let control = "zxjvzkxj"
         func serviceAlive() -> Bool { !isValidWord(control, lang: "en") }
         guard serviceAlive() else { return postpone(two, cached) }
+        // Тайм-аут на самой пробе, когда английский уже отвечает (словарь языка ещё грузится),
+        // тоже даёт «слово». Такой ответ приходит медленно, а настоящий слепой словарь отвечает за
+        // миллисекунды: медленное «слово» не засчитываем, иначе ru мог стать слепым навсегда.
+        let started = ProcessInfo.processInfo.systemUptime
         let blind = two == "en" ? false : isValidWord(probe, lang: two)
-        if blind { guard serviceAlive() else { return postpone(two, cached) } }
+        let slow = ProcessInfo.processInfo.systemUptime - started > 0.3
+        if blind { guard !slow, serviceAlive() else { return postpone(two, cached) } }
         let confirmed = blind && cached?.blind == true ? (cached?.confirmed ?? 0) + 1 : 0
         blindCache[two] = (blind, ProcessInfo.processInfo.systemUptime, confirmed)
         if cached?.blind != blind { rslog("dict: \(two) blind=\(blind)") }
@@ -78,6 +83,8 @@ enum Dict {
 
     /// Когда последний раз спрашивали список словарей (systemUptime).
     @MainActor private static var languagesAskedAt = -TimeInterval.infinity
+    /// Сколько раз подряд пришёл непустой список без английского.
+    @MainActor private static var listsWithoutEnglish = 0
 
     @MainActor private static func languages() -> [String] {
         if let cached = cachedLanguages { return cached }
@@ -87,7 +94,9 @@ enum Dict {
         guard ProcessInfo.processInfo.systemUptime - languagesAskedAt >= 5 else { return [] }
         let langs = checker.availableLanguages
         languagesAskedAt = ProcessInfo.processInfo.systemUptime   // после ответа: тайм-аут не съедает паузу
-        if langs.contains(where: { $0.hasPrefix("en") }) {
+        // Непустой список без английского минуту подряд — так эта система устроена, берём как есть.
+        if !langs.isEmpty { listsWithoutEnglish += 1 }
+        if langs.contains(where: { $0.hasPrefix("en") }) || listsWithoutEnglish >= 12 {
             cachedLanguages = langs
             return langs
         }
