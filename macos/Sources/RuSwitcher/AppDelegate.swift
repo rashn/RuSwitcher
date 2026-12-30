@@ -76,8 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor in await FrequencyPacks.refreshIfDue() }
         }
         // Прогрев NSSpellChecker: первый чек поднимает XPC AppleSpell (сотни мс на main) —
-        // прогреваем в тихую паузу после старта, а не на первом пробеле пользователя.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        // прогреваем в тихую паузу после старта, а не на первом пробеле пользователя. При входе
+        // в систему AppleSpell сам ещё отвечает с тайм-аутами (#66) — даём ему время.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (startedAsLoginItem ? 20 : 2)) {
             Task { @MainActor in Dict.warmUp() }
         }
 

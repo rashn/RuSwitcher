@@ -14,7 +14,13 @@ enum Dict {
         return FrequencyPacks.pack(for: two) != nil || languages().contains { String($0.prefix(2)) == two }
     }
 
-    @MainActor private static var blindCache: [String: Bool] = [:]
+    /// Вердикт пробы и когда он получен (systemUptime). «Слепой» перепроверяется раз в минуту:
+    /// при входе AppleSpell отвечает с тайм-аутами, и ошибочное «слепой» у ru/en выключало бы
+    /// автоконвертацию до перезапуска (#66). «Не слепой» достоверен: его даёт только живая служба.
+    @MainActor private static var blindCache: [String: (blind: Bool, at: TimeInterval)] = [:]
+    /// Служба не ответила на контрольный запрос — следующая попытка пробы не раньше этого момента,
+    /// чтобы тайм-ауты не повторялись на каждом слове.
+    @MainActor private static var probeRetryAt = -TimeInterval.infinity
 
     /// Слепой словарь: системная проверка принимает как слово любую строку своей
     /// письменности. На macOS 27 так у иврита, греческого, польского, чешского, венгерского,
@@ -25,33 +31,61 @@ enum Dict {
     /// false, если языка нет в текущей паре (пробу не из чего набрать).
     @MainActor static func isBlind(_ lang: String) -> Bool {
         let two = String(lang.lowercased().prefix(2))
-        if let cached = blindCache[two] { return cached }
+        let now = ProcessInfo.processInfo.systemUptime
+        let cached = blindCache[two]
+        if let cached, !(cached.blind && now - cached.at > 60) { return cached.blind }
+        guard now >= probeRetryAt else { return cached?.blind ?? false }
+        // Список словарей ещё не пришёл (служба не ответила) — решать не из чего, не кэшируем.
+        let langs = languages()
+        guard !langs.isEmpty else { return cached?.blind ?? false }
         // Языка нет в списке словарей совсем (казахский, белорусский, грузинский, армянский…):
         // NSSpellChecker принимает для него что угодно, но это не «слепой» словарь, а его
         // отсутствие, и decide давно обрабатывает его односторонней проверкой. Слепым
         // посчитать нельзя: пропала бы конверсия из этих раскладок.
-        guard languages().contains(where: { String($0.prefix(2)) == two }) else {
-            blindCache[two] = false
+        guard langs.contains(where: { String($0.prefix(2)) == two }) else {
+            blindCache[two] = (false, now)
             return false
         }
-        guard let probe = DynamicKeyMapping.gibberish(forLang: two) else { return false }
-        let blind = isValidWord(probe, lang: two)
-        // Служба проверки не отвечает: тогда «слово» всё подряд, и без этой проверки до
-        // перезапуска слепыми навсегда записались бы и ru, и en. Английский словарь настоящий,
-        // бессмыслицу он отвергает, если служба жива. Не кэшируем, спросим в следующий раз.
-        if blind, isValidWord("zxjvzkxj", lang: "en") {
-            rslog("dict: spell checker accepts gibberish for en too, blind check for \(two) postponed")
-            return false
-        }
-        blindCache[two] = blind
-        rslog("dict: \(two) blind=\(blind)")
+        guard let probe = DynamicKeyMapping.gibberish(forLang: two) else { return cached?.blind ?? false }
+        // Служба, которая не ответила (тайм-аут), считает словом всё подряд. Поэтому проба
+        // стоит между двумя контрольными запросами: английский словарь настоящий и бессмыслицу
+        // отвергает, только если служба жива. Ожила или упала посередине — вердикту не верим
+        // (#66: ru записывался слепым до перезапуска). Английская бессмыслица — та же проба
+        // для en, поэтому для en хватает одного запроса.
+        let control = "zxjvzkxj"
+        func serviceAlive() -> Bool { !isValidWord(control, lang: "en") }
+        guard serviceAlive() else { return postpone(two, cached, now) }
+        let blind = two == "en" ? false : isValidWord(probe, lang: two)
+        if blind { guard serviceAlive() else { return postpone(two, cached, now) } }
+        blindCache[two] = (blind, now)
+        if cached?.blind != blind { rslog("dict: \(two) blind=\(blind)") }
         return blind
     }
 
+    @MainActor private static func postpone(_ two: String, _ cached: (blind: Bool, at: TimeInterval)?,
+                                            _ now: TimeInterval) -> Bool {
+        probeRetryAt = now + 10
+        rslog("dict: spell checker not answering, blind check for \(two) postponed")
+        return cached?.blind ?? false
+    }
+
+    /// Когда последний раз спрашивали список словарей (systemUptime).
+    @MainActor private static var languagesAskedAt = -TimeInterval.infinity
+
     @MainActor private static func languages() -> [String] {
         if let cached = cachedLanguages { return cached }
+        // Пустой список — служба не ответила (тайм-аут при входе в систему, #66). Не запоминаем:
+        // иначе ru и en до перезапуска считались бы недоступными и автоконвертация молчала бы.
+        // Переспрашиваем не чаще раза в 5 с, чтобы не ждать тайм-аут на каждом слове.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - languagesAskedAt >= 5 else { return [] }
+        languagesAskedAt = now
         let langs = checker.availableLanguages
-        cachedLanguages = langs
+        if langs.isEmpty {
+            rslog("dict: no spell-check languages yet, will ask again")
+        } else {
+            cachedLanguages = langs
+        }
         return langs
     }
 
