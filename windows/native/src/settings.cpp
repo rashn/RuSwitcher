@@ -45,10 +45,12 @@ std::wstring layout_name(HKL layout) {
     wchar_t display_name[128]{};
     if (LCIDToLocaleName(MAKELCID(language, SORT_DEFAULT), locale_name,
                          LOCALE_NAME_MAX_LENGTH, 0) &&
-        GetLocaleInfoEx(locale_name, LOCALE_SLOCALIZEDDISPLAYNAME, display_name,
+        GetLocaleInfoEx(locale_name, LOCALE_SNATIVEDISPLAYNAME, display_name,
                         static_cast<int>(std::size(display_name))))
         return display_name;
-    return L"Keyboard layout";
+    wchar_t fallback[16]{};
+    wsprintfW(fallback,L"HKL %08X",static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(layout)));
+    return fallback;
 }
 
 }  // namespace
@@ -102,6 +104,7 @@ Settings::Settings() noexcept {
         if (mode<=2) options.mode=static_cast<Mode>(mode);
         const auto trigger=number(L"Trigger");
         if (trigger==VK_LCONTROL || trigger==VK_RCONTROL) options.trigger=trigger;
+        language=find_language(string(L"UILanguage"));
         options.deny=string(L"Never");
         options.always=string(L"Always");
         options.apps=string(L"ExcludedApps");
@@ -165,6 +168,7 @@ void Settings::save_options() const noexcept {
     number(L"HideTray",options.hide_tray);
     number(L"SelectionMode",static_cast<DWORD>(options.mode));
     number(L"Trigger",options.trigger);
+    string(L"UILanguage",language ? language->code : L"");
     string(L"Never",options.deny);
     string(L"Always",options.always);
     string(L"ExcludedApps",options.apps);

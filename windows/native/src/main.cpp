@@ -64,7 +64,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     engine.set_layout_pair(settings.first_layout(), settings.second_layout());
     g_engine = &engine;
     if (!engine.install()) {
-        MessageBoxW(nullptr, L"RuSwitcher could not install the input hooks.", L"RuSwitcher",
+        MessageBoxW(nullptr, settings.ui().hookError, L"RuSwitcher",
                     MB_OK | MB_ICONERROR);
         g_engine = nullptr;
         DestroyWindow(window);
@@ -76,7 +76,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     ruswitcher::Tray tray(window, instance, engine, settings);
     g_tray = &tray;
     if (!tray.show()) {
-        MessageBoxW(nullptr, L"RuSwitcher could not create its notification icon.", L"RuSwitcher",
+        MessageBoxW(nullptr, settings.ui().iconError, L"RuSwitcher",
                     MB_OK | MB_ICONERROR);
         g_tray = nullptr;
         g_engine = nullptr;

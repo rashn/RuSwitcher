@@ -1,6 +1,7 @@
 // Compile the production persistence logic against a process-local registry.
 // These tests must never touch a real HKCU, Run key or keyboard layout.
 #include "../src/settings.h"
+#include "../src/preferences.h"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -73,7 +74,7 @@ INT_PTR CALLBACK hiddenDialog(HWND dialog,UINT msg,WPARAM,LPARAM) {
     const auto height=MulDiv(bounds.bottom-bounds.top,96,dpi);
     std::cout<<"settings height: "<<height<<" logical pixels\n";
     check(height>0 && height<=720,"dialog fits 720 logical pixels");
-    for (int id:{IDOK,IDCANCEL,1001,1002,1003,1004,1005,1006,1007,1008,1010,1011,1012,1013,1014,1015,1016}) {
+    for (int id:{IDOK,IDCANCEL,1001,1002,1003,1004,1005,1006,1007,1008,1010,1011,1012,1013,1014,1015,1016,1017}) {
         RECT r{};
         HWND child=GetDlgItem(dialog,id);
         const bool ok=child && GetWindowRect(child,&r);
@@ -85,10 +86,101 @@ INT_PTR CALLBACK hiddenDialog(HWND dialog,UINT msg,WPARAM,LPARAM) {
     return TRUE;
 }
 
+void measure(HWND dialog, int id, const wchar_t* code, int reserve, int item=-1) {
+    HWND child=GetDlgItem(dialog,id);
+    wchar_t value[512]{};
+    if (item<0) GetWindowTextW(child,value,512);
+    else {
+        const auto n=SendMessageW(child,CB_GETLBTEXTLEN,item,0);
+        check(n>0 && n<512,"combo item length");
+        if (n<=0 || n>=512) return;
+        SendMessageW(child,CB_GETLBTEXT,item,reinterpret_cast<LPARAM>(value));
+    }
+    RECT rect{};
+    GetClientRect(child,&rect);
+    HDC dc=GetDC(child);
+    auto font=SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(child,WM_GETFONT,0,0)));
+    SIZE extent{};
+    const auto ok=GetTextExtentPoint32W(dc,value,lstrlenW(value),&extent);
+    SelectObject(dc,font);
+    ReleaseDC(child,dc);
+    const int space=rect.right-MulDiv(reserve,GetDpiForWindow(dialog),96);
+    if (!ok || !*value || extent.cx>space)
+        std::wcerr<<code<<L" control "<<id<<L": "<<extent.cx<<L"px / "<<space<<L"px\n";
+    check(ok && *value && extent.cx<=space,"localized label fits");
+}
+
+// Use the real dialog procedure, but end the modal session before it becomes visible.
+INT_PTR CALLBACK preview(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
+    using namespace ruswitcher;
+    if (msg!=WM_INITDIALOG) return preferences(dialog,msg,wp,lp);
+    preferences(dialog,msg,wp,lp);
+    auto& settings=reinterpret_cast<PreferencesContext*>(lp)->settings;
+    const auto original=settings.language;
+    auto combo=[&](int id, UINT message, WPARAM value=0) {
+        return SendDlgItemMessageW(dialog,id,message,value,0);
+    };
+    check(combo(1017,CB_GETCOUNT)==17,"system plus all languages");
+    check(combo(1017,CB_GETCURSEL)==(original ? 5 : 0),"language restored");
+    combo(1001,CB_SETCURSEL,2);
+    combo(1002,CB_SETCURSEL,1);
+    CheckDlgButton(dialog,1005,BST_CHECKED);
+    SetDlgItemTextW(dialog,1013,L"abc=Привет");
+    auto choose=[&](int index) {
+        combo(1017,CB_SETCURSEL,index);
+        SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(1017,CBN_SELCHANGE),
+                     reinterpret_cast<LPARAM>(GetDlgItem(dialog,1017)));
+    };
+    int index=0;
+    for (const auto& t:languages()) {
+        choose(++index);
+        check(settings.language==original,"preview is not a save");
+        check(find_language(t.code)==&t && &default_language(t.code)==&t,"unique locale");
+        check(lstrlenW(t.undone)<64 && lstrlenW(t.prompt)<256,"notification lengths");
+        wchar_t value[256]{};
+        GetDlgItemTextW(dialog,IDOK,value,256);
+        check(String(value)==t.save,"dialog translated");
+        GetDlgItemTextW(dialog,1013,value,256);
+        check(String(value)==L"abc=Привет" && IsDlgButtonChecked(dialog,1005)==BST_CHECKED,
+              "preserve edits and flags during preview");
+        check(combo(1001,CB_GETCURSEL)==2 && combo(1002,CB_GETCURSEL)==1,"preserve trigger and mode");
+        for (int id=1020;id<=1030;++id) measure(dialog,id,t.code,0);
+        for (int id:{1003,1004,1005,1006,1007,1008,1014,1015}) measure(dialog,id,t.code,20);
+        for (int id:{1016,IDOK,IDCANCEL}) measure(dialog,id,t.code,12);
+        for (int id:{1001,1002})
+            for (int i=0;i<3;++i) measure(dialog,id,t.code,26,i);
+        measure(dialog,1017,t.code,26,index);
+    }
+    choose(0);
+    wchar_t value[256]{};
+    GetDlgItemTextW(dialog,IDOK,value,256);
+    check(String(value)==system_language().save,"system preview");
+    if (!original) choose(5); // Deutsch
+    SendMessageW(dialog,WM_COMMAND,original ? IDCANCEL : IDOK,0);
+    return TRUE;
+}
+
 int main() {
     using namespace ruswitcher;
     check(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(110),nullptr,hiddenDialog,0)==IDOK,
           "settings dialog resource");
+    check(&default_language(L"pt-BR")==find_language(L"pt") &&
+          &default_language(L"ZH-Hant")==find_language(L"zh") &&
+          &default_language(L"xyz")==find_language(L"en") &&
+          &default_language(L"eng")==find_language(L"en"),"regional locales and fallback");
+    Settings fresh;
+    check(!fresh.language && &fresh.ui()==&system_language(),"follow Windows by default");
+    PreferencesContext context{fresh};
+    auto show=[&] {
+        return DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(110),nullptr,preview,
+                               reinterpret_cast<LPARAM>(&context));
+    };
+    check(show()==IDOK && Settings{}.language==find_language(L"de"),"save language");
+    check(show()==IDCANCEL && Settings{}.language==find_language(L"de"),"cancel preview");
+    fresh.language=nullptr;
+    fresh.save_options();
+    check(!Settings{}.language,"return to system");
+    prefs.clear();
     keyboards={ru,en};
     Settings start;
     check(start.enabled() && !start.options.automatic && !start.options.hotkeys && !start.options.hide_tray,"defaults");

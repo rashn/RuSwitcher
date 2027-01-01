@@ -1,39 +1,41 @@
 #include <windows.h>
 #pragma code_page(65001)
 
-110 DIALOGEX 0,0,336,351
+110 DIALOGEX 0,0,422,351
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "RuSwitcher  ·  @RUSWITCHER_VERSION@"
 FONT 9,"Segoe UI"
 BEGIN
-    LTEXT           "Исправить слово или выделение / отменить", -1,12,13,181,13
-    COMBOBOX        1001,196,10,128,68,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Режим выделения и строки", -1,12,35,142,13
-    COMBOBOX        1002,155,32,169,72,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "После пробела", -1,12,55,312,71
-    AUTOCHECKBOX    "Исправлять раскладку",1003,21,70,133,12
-    AUTOCHECKBOX    "ДВе заглавные",1004,168,70,130,12
-    AUTOCHECKBOX    "Числа и опечатки",1005,21,88,133,12
-    AUTOCHECKBOX    "Раскрывать сокращения",1006,168,88,134,12
-    LTEXT           "Enter и Tab всегда передаются приложению без исправлений.",-1,21,106,280,12
-    AUTOCHECKBOX    "Помнить выбранную раскладку для приложения до выхода",1007,12,134,300,12
-    AUTOCHECKBOX    "Дополнительные сочетания Ctrl + Shift",1008,12,151,296,12
-    LTEXT           "F7 — регистр     F8 — строка до курсора     F9 — смена раскладки", -1,22,166,290,11
-    LTEXT           "F10 / F11 — первая / вторая     F6 — добавить слово в исключения", -1,22,178,290,11
-    LTEXT           "Никогда · слова через пробел",-1,12,193,149,11
-    EDITTEXT        1010,12,205,149,15,ES_AUTOHSCROLL
-    LTEXT           "Всегда · целевые слова",-1,170,193,154,11
-    EDITTEXT        1011,170,205,154,15,ES_AUTOHSCROLL
-    LTEXT           "Отключить автоматику в приложениях  ·  имена файлов .exe",-1,12,224,312,11
-    EDITTEXT        1012,12,236,312,15,ES_AUTOHSCROLL
-    LTEXT           "Сокращения  ·  каждое с новой строки, например сув=С уважением",-1,12,255,312,11
-    EDITTEXT        1013,12,267,312,25,ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
-    AUTOCHECKBOX    "После отмены автоисправления предложить исключение в трее",1014,12,296,312,12
-    AUTOCHECKBOX    "Скрыть значок · повторный запуск откроет настройки",1015,12,310,312,12
-    PUSHBUTTON      "Выйти из RuSwitcher",1016,12,327,95,17
-    DEFPUSHBUTTON   "Сохранить",IDOK,189,327,65,17
-    PUSHBUTTON      "Отмена",IDCANCEL,259,327,65,17
+    LTEXT           "",1020,12,13,205,13
+    COMBOBOX        1017,222,10,188,225,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", 1021,12,34,205,13
+    COMBOBOX        1001,222,31,188,68,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", 1022,12,55,205,13
+    COMBOBOX        1002,222,52,188,72,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "", 1023,12,73,398,62
+    AUTOCHECKBOX    "",1003,21,86,188,12
+    AUTOCHECKBOX    "",1004,216,86,185,12
+    AUTOCHECKBOX    "",1005,21,101,188,12
+    AUTOCHECKBOX    "",1006,216,101,185,12
+    LTEXT           "",1024,21,117,380,12
+    AUTOCHECKBOX    "",1007,12,141,398,12
+    AUTOCHECKBOX    "",1008,12,156,398,12
+    LTEXT           "", 1025,22,169,388,11
+    LTEXT           "", 1026,22,181,388,11
+    LTEXT           "",1027,12,195,193,11
+    EDITTEXT        1010,12,207,193,15,ES_AUTOHSCROLL
+    LTEXT           "",1028,215,195,195,11
+    EDITTEXT        1011,215,207,195,15,ES_AUTOHSCROLL
+    LTEXT           "",1029,12,225,398,11
+    EDITTEXT        1012,12,237,398,15,ES_AUTOHSCROLL
+    LTEXT           "",1030,12,256,398,11
+    EDITTEXT        1013,12,268,398,24,ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    AUTOCHECKBOX    "",1014,12,296,398,12
+    AUTOCHECKBOX    "",1015,12,310,398,12
+    PUSHBUTTON      "",1016,12,327,145,17
+    DEFPUSHBUTTON   "",IDOK,264,327,70,17
+    PUSHBUTTON      "",IDCANCEL,340,327,70,17
 END
 
 1 ICON "@RUSWITCHER_ICON_PATH@"

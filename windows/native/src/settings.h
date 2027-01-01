@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "text_rules.h"
+#include "localization.h"
 
 #include <string>
 #include <vector>
@@ -17,6 +18,8 @@ class Settings {
 public:
     Settings() noexcept;
     Options options;
+    const Language* language{}; // nullptr follows the Windows display language
+    const Language& ui() const noexcept { return language ? *language : system_language(); }
     void save_options() const noexcept;
     bool exclude_word(View word);
 

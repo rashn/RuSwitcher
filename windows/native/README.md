@@ -4,9 +4,21 @@
 Для запуска не нужны Visual Studio, .NET или сторонние библиотеки.
 Лимит выпуска — 5 МиБ. Старая реализация на C# остаётся отдельным ориентиром.
 
+## Язык интерфейса
+
+В меню значка выберите «Настройки…» → «Язык интерфейса» или запустите RuSwitcher
+ещё раз и откройте первый список. По умолчанию используется язык интерфейса
+Windows, а если он не поддерживается — английский. Выберите язык для предпросмотра;
+«Сохранить» применит его к меню и уведомлениям без перезапуска, «Отмена» вернёт
+прежний выбор. Язык интерфейса не меняет пару раскладок и словари.
+
+Все 16 языков встроены в EXE: English, Русский, Українська, Беларуская, Deutsch,
+Français, Español, Português, Polski, 中文, 日本語, 한국어, Ελληνικά, Български,
+Հայերեն, ქართული. Список языков мастера установки короче и не ограничивает приложение.
+
 ## Как проверить
 
-1. Завершите предыдущую версию через значок в трее → «Выйти». Запустите один
+1. Завершите предыдущую версию через значок в трее → «Выход». Запустите один
    RuSwitcher.exe нужной архитектуры. Повторный запуск открывает настройки
    существующего экземпляра. Пока настройки открыты, обработка клавиш приостановлена.
 2. Выберите первую и вторую раскладки в трее (обычно EN и RU). Выбор уже занятой
@@ -61,13 +73,13 @@
 
 ```powershell
 $arch = 'ARM64' # или x64
-cmake -S windows/native -B build/beta3-$arch -A $arch "-DRUSWITCHER_VERSION=0.10.0-beta.3-local" "-DRUSWITCHER_VERSION_NUMERIC=0.10.0.3"
-cmake --build build/beta3-$arch --config Release
-ctest --test-dir build/beta3-$arch -C Release --output-on-failure
-./scripts/check_windows_binary_size.ps1 build/beta3-$arch/Release/RuSwitcher.exe
+cmake -S windows/native -B build/beta4-$arch -A $arch "-DRUSWITCHER_VERSION=0.10.0-beta.4-local" "-DRUSWITCHER_VERSION_NUMERIC=0.10.0.4"
+cmake --build build/beta4-$arch --config Release
+ctest --test-dir build/beta4-$arch -C Release --output-on-failure
+./scripts/check_windows_binary_size.ps1 build/beta4-$arch/Release/RuSwitcher.exe
 ```
 
 Тесты пар пропускаются при отсутствии соответствующих раскладок. Для отдельной
 проверки с временной загрузкой греческой раскладки можно вручную запустить
-`build/beta3-$arch/Release/RuSwitcherCoreTests.exe greek temporary`.
+`build/beta4-$arch/Release/RuSwitcherCoreTests.exe greek temporary`.
 [Матрица локальной проверки](ACCEPTANCE.md) отделяет стенд от интерактивного прогона.

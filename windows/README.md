@@ -1,5 +1,13 @@
 # RuSwitcher for Windows
 
+**Native Windows beta: 0.10.0-beta.4** · [Build and test the self-contained Win32 app](native/README.md).
+The app includes the same 16 interface languages as macOS. By default it follows the Windows
+display language, falling back to English. Open Settings from the tray or launch RuSwitcher
+again, choose the first dropdown and save. No restart or additional language files required.
+Interface language and keyboard layouts are independent.
+
+## Legacy .NET implementation
+
 **Status: 0.9.2 beta 4.** A tray application built on the same philosophy as the macOS original —
 zero external dependencies, no telemetry, local dictionaries, keycode-based conversion.
 

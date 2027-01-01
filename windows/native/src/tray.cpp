@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "input_rules.h"
 #include "settings.h"
+#include "preferences.h"
 
 #include <shellapi.h>
 
@@ -21,71 +22,12 @@ constexpr UINT kExclude=108;
 constexpr UINT kAcceptSuggestion=109;
 constexpr UINT_PTR kSuggestionTimer=25;
 constexpr Action shortcuts[]{Action::Case,Action::Line,Action::Switch,Action::First,Action::Second,Action::Exclude};
-constexpr DWORD triggers[]{VK_CONTROL,VK_LCONTROL,VK_RCONTROL};
 constexpr UINT kFirstLayoutBase = 200;
 constexpr UINT kSecondLayoutBase = 300;
 constexpr UINT kIconId = 1;
 
 UINT checked(bool value) noexcept { return MF_STRING | (value ? MF_CHECKED : MF_UNCHECKED); }
-struct PreferencesContext {
-    Settings& settings;
-    HWND dialog{};
-};
-
-INT_PTR CALLBACK preferences(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
-    auto* settings=reinterpret_cast<Settings*>(GetWindowLongPtrW(dialog,DWLP_USER));
-    if (msg==WM_INITDIALOG) {
-        auto& context=*reinterpret_cast<PreferencesContext*>(lp);
-        context.dialog=dialog;
-        SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(&context.settings));
-        const auto& opt=context.settings.options;
-        CheckDlgButton(dialog,1014,opt.suggest?BST_CHECKED:BST_UNCHECKED);
-        CheckDlgButton(dialog,1015,opt.hide_tray?BST_CHECKED:BST_UNCHECKED);
-        int index=0;
-        for (auto s:{L"Двойной Ctrl",L"Двойной левый Ctrl",L"Двойной правый Ctrl"})
-            SendDlgItemMessageW(dialog,1001,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s));
-        for (int i=0;i<3;++i) if (opt.trigger==triggers[i]) index=i;
-        SendDlgItemMessageW(dialog,1001,CB_SETCURSEL,index,0);
-        for (auto s:{L"Умный · по словам",L"По текущей раскладке",L"По тексту · в обе стороны"})
-            SendDlgItemMessageW(dialog,1002,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s));
-        SendDlgItemMessageW(dialog,1002,CB_SETCURSEL,static_cast<WPARAM>(opt.mode),0);
-        int id=1003;
-        for (bool on:{opt.automatic,opt.two_caps,opt.typos,opt.expansions,opt.remember,opt.hotkeys})
-            CheckDlgButton(dialog,id++,on?BST_CHECKED:BST_UNCHECKED);
-        id=1010;
-        for (auto* field:{&opt.deny,&opt.always,&opt.apps,&opt.abbreviations}) {
-            SendDlgItemMessageW(dialog,id,EM_SETLIMITTEXT,4095,0);
-            SetDlgItemTextW(dialog,id++,field->c_str());
-        }
-        SetForegroundWindow(dialog);
-        return TRUE;
-    }
-    if (msg!=WM_COMMAND || !settings) return FALSE;
-    if (LOWORD(wp)==IDCANCEL) { EndDialog(dialog,IDCANCEL); return TRUE; }
-    if (LOWORD(wp)==1016) { EndDialog(dialog,1016); return TRUE; }
-    if (LOWORD(wp)!=IDOK) return FALSE;
-    auto& opt=settings->options;
-    auto trigger=SendDlgItemMessageW(dialog,1001,CB_GETCURSEL,0,0);
-    auto mode=SendDlgItemMessageW(dialog,1002,CB_GETCURSEL,0,0);
-    if (trigger<0 || trigger>2 || mode<0 || mode>2) return TRUE;
-    opt.trigger=triggers[trigger];
-    opt.suggest=IsDlgButtonChecked(dialog,1014)==BST_CHECKED;
-    opt.hide_tray=IsDlgButtonChecked(dialog,1015)==BST_CHECKED;
-    opt.mode=static_cast<Mode>(mode);
-    int id=1003;
-    for (auto* flag:{&opt.automatic,&opt.two_caps,&opt.typos,&opt.expansions,&opt.remember,&opt.hotkeys})
-        *flag=IsDlgButtonChecked(dialog,id++)==BST_CHECKED;
-    id=1010;
-    for (auto* field:{&opt.deny,&opt.always,&opt.apps,&opt.abbreviations}) {
-        wchar_t value[4096]{};
-        GetDlgItemTextW(dialog,id++,value,4096);
-        *field=value;
-    }
-    settings->save_options();
-    EndDialog(dialog,IDOK);
-    return TRUE;
-}
-}
+}  // namespace
 
 struct Tray::Impl {
     HWND window{};
@@ -102,8 +44,8 @@ struct Tray::Impl {
             return !on || RegisterHotKey(window,id,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,key);
         });
         if (!conflicts.empty()) {
-            const Text message=L"Не удалось назначить Ctrl + Shift для клавиш: "+conflicts+
-                L". Остальные сочетания доступны. Для повторной попытки откройте и сохраните настройки.";
+            const auto& t=settings.ui();
+            const Text message=t.conflict+conflicts+t.retry;
             MessageBoxW(nullptr,message.c_str(),L"RuSwitcher",MB_OK|MB_ICONWARNING);
         }
     }
@@ -128,14 +70,14 @@ struct Tray::Impl {
             return;
         }
         if (result==-1)
-            MessageBoxW(nullptr,L"Не удалось открыть настройки.",L"RuSwitcher",MB_OK|MB_ICONERROR);
+            MessageBoxW(nullptr,settings.ui().cannotOpen,L"RuSwitcher",MB_OK|MB_ICONERROR);
         engine.set_enabled(active);
         bind(active && settings.options.hotkeys);
         dialog_open=false;
         if (settings.options.hide_tray && visible) {
             if (Shell_NotifyIconW(NIM_DELETE,&icon)) visible=false;
         } else if (!visible && !settings.options.hide_tray && !add()) {
-            MessageBoxW(nullptr,L"Не удалось показать значок. Запустите RuSwitcher ещё раз для настроек.",
+            MessageBoxW(nullptr,settings.ui().iconError,
                         L"RuSwitcher",MB_OK|MB_ICONWARNING);
         }
         refresh();
@@ -154,7 +96,7 @@ struct Tray::Impl {
         icon.uCallbackMessage = kTrayMessage;
         icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(kIconId));
         if (!icon.hIcon) icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        lstrcpynW(icon.szTip, engine.enabled() ? L"RuSwitcher · Активен" : L"RuSwitcher · Пауза",
+        lstrcpynW(icon.szTip, engine.enabled() ? settings.ui().active : settings.ui().paused,
                   static_cast<int>(std::size(icon.szTip)));
         visible = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
         if (visible) {
@@ -167,26 +109,27 @@ struct Tray::Impl {
     void refresh() noexcept {
         if (!visible) return;
         icon.uFlags = NIF_TIP;
-        lstrcpynW(icon.szTip, engine.enabled() ? L"RuSwitcher · Активен" : L"RuSwitcher · Пауза",
+        lstrcpynW(icon.szTip, engine.enabled() ? settings.ui().active : settings.ui().paused,
                   static_cast<int>(std::size(icon.szTip)));
         Shell_NotifyIconW(NIM_MODIFY, &icon);
     }
 
     void show_menu() noexcept {
         engine.remember_foreground();
+        const auto& t=settings.ui();
         const HMENU menu = CreatePopupMenu();
         const HMENU first = CreatePopupMenu();
         const HMENU second = CreatePopupMenu();
         if (!menu || !first || !second) return;
 
-        AppendMenuW(menu, checked(engine.enabled()), kCommandEnabled, L"Включён");
-        AppendMenuW(menu, MF_STRING, kCommandLine, L"Исправить строку до курсора");
-        AppendMenuW(menu,MF_STRING,kCase,L"Сменить регистр");
-        AppendMenuW(menu,MF_STRING,kSwitch,L"Переключить раскладку");
-        AppendMenuW(menu,MF_STRING,kExclude,L"Не исправлять это слово");
+        AppendMenuW(menu, checked(engine.enabled()), kCommandEnabled, t.enabled);
+        AppendMenuW(menu, MF_STRING, kCommandLine, t.line);
+        AppendMenuW(menu,MF_STRING,kCase,t.changeCase);
+        AppendMenuW(menu,MF_STRING,kSwitch,t.switchLayout);
+        AppendMenuW(menu,MF_STRING,kExclude,t.exclude);
         if (engine.has_suggestion())
-            AppendMenuW(menu,MF_STRING,kAcceptSuggestion,L"Исключить слово из последней отмены");
-        AppendMenuW(menu,MF_STRING,kPreferences,L"Настройки…");
+            AppendMenuW(menu,MF_STRING,kAcceptSuggestion,t.lastUndo);
+        AppendMenuW(menu,MF_STRING,kPreferences,t.preferences);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
         const auto& layouts = settings.layouts();
@@ -196,13 +139,13 @@ struct Tray::Impl {
             AppendMenuW(second, checked(layouts[index].handle == settings.second_layout()),
                         kSecondLayoutBase + static_cast<UINT>(index), layouts[index].name.c_str());
         }
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(first), L"Первая раскладка");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(second), L"Вторая раскладка");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(first), t.first);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(second), t.second);
         AppendMenuW(menu, checked(settings.autostart_enabled()), kCommandAutostart,
-                    L"Запускать при входе");
+                    t.autostart);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCommandAbout, L"О программе");
-        AppendMenuW(menu, MF_STRING, kCommandExit, L"Выйти");
+        AppendMenuW(menu, MF_STRING, kCommandAbout, t.about);
+        AppendMenuW(menu, MF_STRING, kCommandExit, t.quit);
 
         POINT point{};
         GetCursorPos(&point);
@@ -232,7 +175,7 @@ struct Tray::Impl {
             settings.set_autostart(!settings.autostart_enabled());
         } else if (id == kCommandAbout) {
             MessageBoxW(nullptr,
-                        L"RuSwitcher для Windows · бета\n\nДважды нажмите Ctrl, чтобы исправить слово или выделение.\nПовторите, чтобы отменить.\n\nТекст обрабатывается локально.",
+                        settings.ui().aboutText,
                         L"RuSwitcher", MB_OK | MB_ICONINFORMATION);
         } else if (id == kCommandExit) {
             PostQuitMessage(0);
@@ -275,8 +218,9 @@ bool Tray::handle(UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) n
         notice.uID=kIconId;
         notice.uFlags=NIF_INFO;
         notice.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND;
-        lstrcpyW(notice.szInfoTitle,L"RuSwitcher · Автоисправление отменено");
-        lstrcpyW(notice.szInfo,L"Больше не исправлять это слово? В течение 30 секунд выберите исключение в меню RuSwitcher.");
+        const auto& t=impl_->settings.ui();
+        lstrcpynW(notice.szInfoTitle,t.undone,static_cast<int>(std::size(notice.szInfoTitle)));
+        lstrcpynW(notice.szInfo,t.prompt,static_cast<int>(std::size(notice.szInfo)));
         Shell_NotifyIconW(NIM_MODIFY,&notice);
         return true;
     }

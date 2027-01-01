@@ -26,6 +26,8 @@ add_executable(RuSwitcherNative WIN32
     src/diagnostics.cpp
     src/input_safety.cpp
     src/settings.cpp
+    src/localization.cpp
+    src/preferences.cpp
     src/tray.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/generated/resources.rc
 )
@@ -67,10 +69,11 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_editors COMMAND RuSwitcherEditorTests)
     add_executable(RuSwitcherSettingsTests tests/settings_tests.cpp src/text_rules.cpp src/conversion_core.cpp
+                   src/localization.cpp src/preferences.cpp
                    ${CMAKE_CURRENT_BINARY_DIR}/generated/resources.rc)
     target_compile_features(RuSwitcherSettingsTests PRIVATE cxx_std_20)
     target_compile_definitions(RuSwitcherSettingsTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(RuSwitcherSettingsTests PRIVATE user32 ole32 normaliz)
+    target_link_libraries(RuSwitcherSettingsTests PRIVATE user32 gdi32 ole32 normaliz)
     if(MSVC)
         target_compile_options(RuSwitcherSettingsTests PRIVATE /utf-8 /W4)
     endif()
