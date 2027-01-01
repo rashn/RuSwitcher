@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS app lives in <a href="macos/">macos/</a> · Windows version is <a href="windows/">planned</a> · cross-platform behaviour contract in <a href="shared/">shared/</a></sub>
+  <sub>macOS app lives in <a href="macos/">macos/</a> · Windows version is in <a href="https://ruswitcher.app/en/windows/?utm_source=github&utm_medium=readme">beta</a> (<a href="https://github.com/rashn/RuSwitcher/tree/windows-port/windows/native">code</a>) · cross-platform behaviour contract in <a href="shared/">shared/</a></sub>
 </p>
 
 <p align="center">
@@ -32,6 +32,12 @@
   <a href="https://ruswitcher.app/download/?utm_source=github&utm_medium=readme">Скачать для macOS</a>
   &nbsp;·&nbsp;
   Homebrew: <code>brew install --cask ruswitcher</code>
+</p>
+
+<p align="center">
+  <a href="https://ruswitcher.app/en/windows/?utm_source=github&utm_medium=readme">Beta for Windows</a> (not signed yet)
+  &nbsp;·&nbsp;
+  <a href="https://ruswitcher.app/windows/?utm_source=github&utm_medium=readme">Бета для Windows</a> (пока без подписи)
 </p>
 
 ---
