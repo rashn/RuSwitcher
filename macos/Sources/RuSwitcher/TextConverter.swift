@@ -153,17 +153,20 @@ final class TextConverter {
         // после «tkrb?»→«елки,» восстанавливал бы «tkrb,» вместо «tkrb?».
         let originalSuffix = typedSuffix.isEmpty ? passthroughSuffix : typedSuffix
         let onScreen = pair.original + originalSuffix + spaces
-        // #47: подсказка адресной строки за словом — первый Backspace снимет её, а не букву.
-        let probe = completionProbe(onScreen)
+        // #47, #69: подсказка адресной строки и сдвиг длины от системной автокоррекции.
+        let probe = screenProbe(onScreen: onScreen, word: pair.original,
+                                suffix: originalSuffix, trailingSpaces: trailingSpaces)
         let completion = probe.follows
+        let autocorrectDelta = completion ? 0 : probe.autocorrectDelta
         let clearAhead = !completion && addressBarCaretAtEnd()
-        let bsCount = keys.count + passthroughSuffix.count + trailingSpaces + (completion ? 1 : 0)
+        let bsCount = max(1, keys.count + passthroughSuffix.count + trailingSpaces + autocorrectDelta + (completion ? 1 : 0))
         let insert = converted + passthroughSuffix + spaces
         lastOriginal = onScreen
         lastConverted = converted + passthroughSuffix + spaces
         lastWasBuffer = true
         lastUndoSwitchesLayout = true
-        rslog("buffer convert: \(keys.count) keys (+\(passthroughSuffix.count) punct, +\(trailingSpaces) sp\(completion ? ", +1 completion" : "")\(clearAhead ? ", +fwd" : "")) \(probe.info)")
+        let acLog = autocorrectDelta != 0 ? ", \(autocorrectDelta > 0 ? "+" : "")\(autocorrectDelta) autocorrect" : ""
+        rslog("buffer convert: \(keys.count) keys (+\(passthroughSuffix.count) punct, +\(trailingSpaces) sp\(acLog)\(completion ? ", +1 completion" : "")\(clearAhead ? ", +fwd" : "")) \(probe.info)")
 
         let bySelection = !completion && !clearAhead && eraseBySelection(count: bsCount, insert: insert)
         // Инжект — вне main, чтобы usleep не голодал event tap.
@@ -223,12 +226,23 @@ final class TextConverter {
             }
             extra = 1
         }
+        var autocorrectDelta = 0
+        if extra == 0, repostKey == nil, let orig = undoOriginal {
+            let spaces = orig.reversed().prefix(while: { $0 == " " }).count
+            let word = String(orig.dropLast(spaces))
+            if spaces > 0, !word.isEmpty {
+                autocorrectDelta = screenProbe(onScreen: orig, word: word,
+                                               suffix: "", trailingSpaces: spaces).autocorrectDelta
+            }
+        }
+        let eraseCount = max(1, deleteCount + extra + autocorrectDelta)
         let normalized = Self.normalizedForInsert(insert)
-        rslog("replaceTail: del=\(deleteCount)+\(extra) ins=\(insert.count) key=\(repostKey != nil)")
-        let bySelection = extra == 0 && eraseBySelection(count: deleteCount, insert: normalized)
+        let acLog = autocorrectDelta != 0 ? " ac=\(autocorrectDelta > 0 ? "+" : "")\(autocorrectDelta)" : ""
+        rslog("replaceTail: del=\(deleteCount)+\(extra)\(acLog) ins=\(insert.count) key=\(repostKey != nil)")
+        let bySelection = extra == 0 && eraseBySelection(count: eraseCount, insert: normalized)
         injectQueue.async { [weak self] in
             guard let self else { return }
-            self.erase(deleteCount + extra, bySelection: bySelection)
+            self.erase(eraseCount, bySelection: bySelection)
             usleep(8_000)
             self.insertText(normalized)
             if let k = repostKey {
@@ -347,15 +361,26 @@ final class TextConverter {
 
     /// То же плюс что AX ответил о выделении — для лога отладки: только числа, без текста.
     func completionProbe(_ typed: String) -> (follows: Bool, info: String) {
-        guard !typed.isEmpty, let element = focusedElement() else { return (false, "sel ?") }
+        let p = screenProbe(onScreen: typed, word: "", suffix: "", trailingSpaces: 0)
+        return (p.follows, p.info)
+    }
+
+    /// Выделение и сдвиг длины от системной автокоррекции одним AX-запросом (#47, #69).
+    private func screenProbe(onScreen: String, word: String, suffix: String,
+                             trailingSpaces: Int) -> (follows: Bool, autocorrectDelta: Int, info: String) {
+        guard !onScreen.isEmpty, let element = focusedElement() else { return (false, 0, "sel ?") }
         var raw: AnyObject?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &raw) == .success,
-              let value = raw, CFGetTypeID(value) == AXValueGetTypeID() else { return (false, "sel -") }
+              let value = raw, CFGetTypeID(value) == AXValueGetTypeID() else { return (false, 0, "sel -") }
         var sel = CFRange()
-        guard AXValueGetValue(value as! AXValue, .cfRange, &sel) else { return (false, "sel -") }
-        let follows = inlineCompletionMatches(typed: typed, location: sel.location, length: sel.length,
-                                              textBefore: { self.textBefore(element, location: $0, length: $1) })
-        return (follows, "sel \(sel.location)+\(sel.length)")
+        guard AXValueGetValue(value as! AXValue, .cfRange, &sel) else { return (false, 0, "sel -") }
+        let readBefore: (Int, Int) -> String? = { self.textBefore(element, location: $0, length: $1) }
+        let follows = inlineCompletionMatches(typed: onScreen, location: sel.location, length: sel.length,
+                                              textBefore: readBefore)
+        let delta = follows ? 0 : autocorrectEraseDelta(word: word, suffix: suffix, trailingSpaces: trailingSpaces,
+                                                        location: sel.location, length: sel.length,
+                                                        textBefore: readBefore)
+        return (follows, delta, "sel \(sel.location)+\(sel.length)")
     }
 
     /// #47: адресная строка дописывает подсказку не сразу (bobzakh: «фмш» → «фavi», а в логе
@@ -971,6 +996,7 @@ final class TextConverter {
     // MARK: - Private
 
     nonisolated private static let perCharInsertLimit = 64
+    nonisolated private static let selectionSettleUs: useconds_t = 20_000
 
     /// Слово, занимающее всё веб-поле, не стираем, а выделяем и печатаем поверх (#47): оставшись
     /// на миг пустым, веб-редактор пересоздаёт поле, и вставка пропадает вместе со словом. При
@@ -1003,7 +1029,7 @@ final class TextConverter {
         guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &raw) == .success,
               let value = raw as? String else { return false }
         let text = value.trimmingCharacters(in: .newlines)
-        return !text.isEmpty && text.count <= count && !TextConverter.containsRTL(text)
+        return !text.isEmpty && text.count <= count && !text.contains(where: { $0.isNewline }) && !TextConverter.containsRTL(text)
     }
 
     private var lastOriginalIsRTL: Bool { TextConverter.containsRTL(lastOriginal) || TextConverter.containsRTL(lastConverted) }
@@ -1032,7 +1058,13 @@ final class TextConverter {
             simKey(keyCode: KC.forwardDelete, flags: [])
             usleep(500)
         }
-        if bySelection { selectBack(count) } else { backspace(count) }
+        if bySelection {
+            // #69: один Shift+Cmd+← вместо N × Shift+←.
+            simKey(keyCode: KC.left, flags: [.maskShift, .maskCommand])
+            usleep(Self.selectionSettleUs)
+        } else {
+            backspace(count)
+        }
     }
 
     /// Стирает n символов (Backspace × n) — для движка перепечатки.
